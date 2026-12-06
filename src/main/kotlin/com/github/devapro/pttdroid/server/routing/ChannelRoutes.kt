@@ -24,6 +24,8 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
@@ -50,6 +52,14 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
         call.response.header("Cache-Control", "no-store")
         if (!config.requiresAuth || !secretEquals(call.request.headers[TOKEN_HEADER].orEmpty(), config.accessToken)) {
             call.respond(HttpStatusCode.Unauthorized); return@get
+        }
+        call.respond(directory.catalog())
+    }
+    get("/api/channels/admin") {
+        call.response.header("Cache-Control", "no-store")
+        if (!config.requiresAuth || !secretEquals(call.request.headers[TOKEN_HEADER].orEmpty(), config.accessToken) ||
+            !directory.adminAllowed(call.request.headers["X-PTT-Admin"].orEmpty())) {
+            call.respond(HttpStatusCode.Forbidden); return@get
         }
         call.respond(directory.catalog())
     }
@@ -186,9 +196,11 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
         } catch (e: Exception) {
             log.warn("Session {} on channel {} failed: {}", session.id, channelId, e.toString(), e)
         } finally {
-            registry.leaveChannel(channelId, session.id)
-            session.closeQueue()
-            writer.cancel()
+            withContext(NonCancellable) {
+                registry.leaveChannel(channelId, session.id)
+                session.closeQueue()
+                writer.cancel()
+            }
             log.info(
                 "Session {} ({}) left channel {} — dropped {} frame(s)",
                 session.id, session.name, channelId, session.dropped,

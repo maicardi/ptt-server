@@ -2,6 +2,8 @@ package com.github.devapro.pttdroid.server.routing
 
 import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -124,7 +126,9 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         } finally { Files.deleteIfExists(tmp) }
         data = next
         // Do not admit a new connection before every old membership has been removed.
-        for (id in revoke) { registry.revokeChannel(id); failures.remove(id) }
+        withContext(NonCancellable) {
+            for (id in revoke) { registry.revokeChannel(id); failures.remove(id) }
+        }
         catalogLocked()
     }
 }
