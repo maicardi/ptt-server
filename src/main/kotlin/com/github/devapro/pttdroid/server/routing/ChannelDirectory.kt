@@ -39,7 +39,7 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
     init {
         require(data.channels.map { it.id }.distinct().size == data.channels.size)
         require(data.channels.all { it.id in config.channelRange && it.name.length <= 64 && (it.verifier.isEmpty() || it.verifier.matches(Regex("[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"))) })
-        require(config.adminPassword.isEmpty() || (config.requiresAuth && config.adminPassword.length >= 12 && config.channelFile.isNotBlank())) {
+        require(config.adminPassword.isEmpty() || (config.requiresAuth && config.adminPassword.length >= 12 && config.adminPassword != config.accessToken && config.channelFile.isNotBlank())) {
             "Channel administration requires a relay token, a separate password of at least 12 characters and a persistent channel file"
         }
     }
