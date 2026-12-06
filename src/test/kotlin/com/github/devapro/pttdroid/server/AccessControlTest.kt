@@ -165,7 +165,7 @@ class AccessControlTest {
         val folder = Files.createTempDirectory("ptt-access-test")
         try {
             testApplication {
-                val admin = "family-admin-secret"
+                val admin = "618295"
                 application { pttModule(testConfig(accessToken = token).copy(
                     adminPassword = admin, channelFile = folder.resolve("directory.json").toString(),
                 )) }

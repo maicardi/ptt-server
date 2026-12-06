@@ -8,16 +8,20 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class FamilyDirectoryTest {
-    @Test fun admin_password_minimum_is_eight_and_must_differ_from_token() = runBlocking {
+    @Test fun admin_pin_requires_six_ascii_digits_and_must_differ_from_token() = runBlocking {
         val dir = Files.createTempDirectory("ptt-admin-password")
         try {
             val config = testConfig(accessToken = "relay-token").copy(
-                adminPassword = "aB3dE5fG", channelFile = dir.resolve("channels.json").toString(),
+                adminPassword = "042719", channelFile = dir.resolve("channels.json").toString(),
             )
             val directory = ChannelDirectory(config, ChannelRegistry())
-            assertTrue(directory.adminAllowed("aB3dE5fG"))
+            assertTrue(directory.adminAllowed("042719"))
+            assertFalse(directory.adminAllowed("042718"))
+            assertFailsWith<IllegalArgumentException> { ChannelDirectory(config.copy(adminPassword = "abcdef"), ChannelRegistry()) }
+            assertFailsWith<IllegalArgumentException> { ChannelDirectory(config.copy(adminPassword = "1234567"), ChannelRegistry()) }
+            assertFailsWith<IllegalArgumentException> { ChannelDirectory(config.copy(accessToken = "042719"), ChannelRegistry()) }
             assertFailsWith<IllegalArgumentException> {
-                ChannelDirectory(config.copy(adminPassword = "aB3dE5f"), ChannelRegistry())
+                ChannelDirectory(config.copy(adminPassword = "04271"), ChannelRegistry())
             }
             assertFailsWith<IllegalArgumentException> {
                 ChannelDirectory(config.copy(adminPassword = config.accessToken), ChannelRegistry())
@@ -29,7 +33,7 @@ class FamilyDirectoryTest {
     @Test fun protects_and_revokes_and_persists() = runBlocking {
         val dir = Files.createTempDirectory("ptt-directory")
         try {
-            val config = testConfig(accessToken = "relay").copy(adminPassword = "admin-password-123", channelFile = dir.resolve("channels.json").toString())
+            val config = testConfig(accessToken = "relay").copy(adminPassword = "728159", channelFile = dir.resolve("channels.json").toString())
             val registry = ChannelRegistry()
             val catalog = ChannelDirectory(config, registry)
             var revoked = false
