@@ -49,6 +49,8 @@ class ChannelRegistry {
         }
     }
 
+    suspend fun revokeChannel(channelId: Int) = mutex.withLock { channels[channelId]?.revokeAll() }
+
     suspend fun snapshot(): Map<Int, Int> = mutex.withLock { channels.toMap() }
         .mapValues { (_, channel) -> channel.peerCount() }
 

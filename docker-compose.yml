@@ -25,6 +25,8 @@ services:
       PTT_MAX_SESSIONS_PER_CHANNEL: ${PTT_MAX_SESSIONS_PER_CHANNEL:-32}
       # Blank means no authentication — fine on a LAN you control, not fine anywhere else.
       PTT_AUTH_TOKEN: ${PTT_AUTH_TOKEN:-}
+      PTT_ADMIN_PASSWORD: ${PTT_ADMIN_PASSWORD:-}
+      PTT_CHANNEL_FILE: /app/certs/channels.json
     volumes:
       # The TLS keypair, so a restart does not invalidate every client's pinned fingerprint.
       - ptt-certs:/app/certs
