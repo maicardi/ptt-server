@@ -18,7 +18,7 @@ class FamilyDirectoryTest {
             assertNull(catalog.admit(1, null) { registry.joinChannel(1, PttSession("old", "Old", 8) { revoked = true }) })
             val first = catalog.update(ChannelUpdate(0, listOf(ChannelEdit(1, "Giulia", true, "0042"), ChannelEdit(2, "Off", false))))
             assertTrue(revoked)
-            assertTrue(first!!.channels.first().protected)
+            assertTrue(first!!.channels.first().requiresPin)
             assertEquals("channel_pin_required", catalog.admit(1, null) { error("admitted") })
             assertEquals("channel_pin_invalid", catalog.admit(1, "1234") { error("admitted") })
             assertNull(catalog.admit(1, "0042") {})

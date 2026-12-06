@@ -15,7 +15,7 @@ import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-@Serializable data class ChannelInfo(val id: Int, val name: String = "", val enabled: Boolean = true, val protected: Boolean = false)
+@Serializable data class ChannelInfo(val id: Int, val name: String = "", val enabled: Boolean = true, @kotlinx.serialization.SerialName("protected") val requiresPin: Boolean = false)
 @Serializable data class ChannelCatalog(val revision: Long, val channels: List<ChannelInfo>)
 // null keeps the verifier, empty string removes it, four digits replace it.
 @Serializable data class ChannelEdit(val id: Int, val name: String, val enabled: Boolean, val pin: String? = null)
