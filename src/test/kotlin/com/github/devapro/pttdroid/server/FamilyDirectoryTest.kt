@@ -8,6 +8,24 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class FamilyDirectoryTest {
+    @Test fun admin_password_minimum_is_eight_and_must_differ_from_token() = runBlocking {
+        val dir = Files.createTempDirectory("ptt-admin-password")
+        try {
+            val config = testConfig(accessToken = "relay-token").copy(
+                adminPassword = "aB3dE5fG", channelFile = dir.resolve("channels.json").toString(),
+            )
+            val directory = ChannelDirectory(config, ChannelRegistry())
+            assertTrue(directory.adminAllowed("aB3dE5fG"))
+            assertFailsWith<IllegalArgumentException> {
+                ChannelDirectory(config.copy(adminPassword = "aB3dE5f"), ChannelRegistry())
+            }
+            assertFailsWith<IllegalArgumentException> {
+                ChannelDirectory(config.copy(adminPassword = config.accessToken), ChannelRegistry())
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
+
     @Test fun protects_and_revokes_and_persists() = runBlocking {
         val dir = Files.createTempDirectory("ptt-directory")
         try {
