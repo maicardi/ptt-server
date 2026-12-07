@@ -1,0 +1,127 @@
+package com.github.devapro.pttdroid.server.routing
+
+import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.protocol.ProtocolJson
+import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.routing.*
+import io.ktor.server.websocket.webSocket
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+
+private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
+@Serializable private data class PinRequest(val pin: String)
+@Serializable private data class CreateTenantRequest(val name: String)
+@Serializable private data class ConfigureTenantRequest(val name: String, val maxDevices: Int, val memberInvites: Boolean, val suspended: Boolean)
+@Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
+@Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
+@Serializable private data class RoleRequest(val role: TenantRole, val mayInvite: Boolean = false)
+@Serializable private data class ApiHealth(val status: String = "ok", val protocolVersion: Int = PROTOCOL_VERSION, val tenantApiVersion: Int = 1)
+
+private fun ApplicationCall.token() = request.headers[TOKEN_HEADER].orEmpty()
+private fun ApplicationCall.adminSession() = request.headers[ADMIN_SESSION_HEADER].orEmpty()
+private fun ApplicationCall.id() = parameters["tenantId"].orEmpty()
+
+private suspend inline fun <reified T> ApplicationCall.body(): T {
+    val raw = receiveText()
+    require(raw.length <= 65536)
+    return ProtocolJson.decodeFromString<T>(raw)
+}
+
+private suspend fun ApplicationCall.checked(block: suspend () -> Unit) {
+    response.header("Cache-Control", "no-store")
+    try { block() }
+    catch (_: TenantDenied) { respond(HttpStatusCode.Forbidden) }
+    catch (_: TenantConflict) { respond(HttpStatusCode.Conflict) }
+    catch (_: SerializationException) { respond(HttpStatusCode.BadRequest) }
+    catch (_: IllegalArgumentException) { respond(HttpStatusCode.BadRequest) }
+}
+
+/** Exclusive route set: legacy shared-token routes are not installed when this mode is enabled. */
+internal fun Route.tenantRoutes(config: ServerConfig) {
+    val store = TenantStore(config)
+    val relay = config.copy(maxChannel = TENANT_CHANNELS)
+    get("/health") { call.respond(ApiHealth()) }
+    route("/api/v3") {
+        post("/activate") {
+            call.checked {
+                val req = call.body<ActivateRequest>()
+                call.respond(store.activate(req.code, req.name, req.pin, call.token().takeIf { it.isNotBlank() }))
+            }
+        }
+        post("/admin/session") { call.checked { call.respond(store.elevate(call.token(), call.body<PinRequest>().pin)) } }
+        delete("/admin/session") { call.checked { store.endElevation(call.token(), call.adminSession()); call.respond(HttpStatusCode.NoContent) } }
+        get("/tenants") { call.checked { call.respond(store.list(call.token())) } }
+        get("/super/tenants") { call.checked { call.respond(store.all(call.token(), call.adminSession())) } }
+        post("/super/tenants") { call.checked { call.respond(store.create(call.token(), call.adminSession(), call.body<CreateTenantRequest>().name)) } }
+        put("/super/tenants/{tenantId}") {
+            call.checked {
+                val r = call.body<ConfigureTenantRequest>()
+                call.respond(store.configure(call.token(), call.adminSession(), call.id(), r.name, r.maxDevices, r.memberInvites, r.suspended))
+            }
+        }
+        delete("/super/tenants/{tenantId}") { call.checked { store.delete(call.token(), call.adminSession(), call.id()); call.respond(HttpStatusCode.NoContent) } }
+        put("/super/tenants/{tenantId}/devices/{deviceId}") {
+            call.checked {
+                val r = call.body<RoleRequest>()
+                store.setRole(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty(), r.role, r.mayInvite)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        route("/tenants/{tenantId}") {
+            get("/channels") { call.checked { call.respond(store.catalog(call.token(), call.id())) } }
+            get("/presence") {
+                call.checked {
+                    val raw = call.request.headers["X-PTT-Presence-Pins"].orEmpty()
+                    require(raw.length <= 160)
+                    val pins = raw.split(',').mapNotNull { item ->
+                        val parts = item.split(':', limit = 2)
+                        val id = parts.firstOrNull()?.toIntOrNull()
+                        val pin = parts.getOrNull(1)
+                        if (id != null && id in 1..TENANT_CHANNELS && pin != null && pin.length == 4 && pin.all { it in '0'..'9' }) id to pin else null
+                    }.toMap()
+                    call.respond(store.presence(call.token(), call.id(), pins))
+                }
+            }
+            put("/channels") {
+                call.checked {
+                    val result = store.updateChannels(call.token(), call.adminSession(), call.id(), call.body<ChannelUpdate>())
+                    if (result == null) call.respond(HttpStatusCode.Conflict) else call.respond(result)
+                }
+            }
+            put("/name") { call.checked { call.respond(store.rename(call.token(), call.adminSession(), call.id(), call.body<CreateTenantRequest>().name)) } }
+            post("/invites") {
+                call.checked {
+                    val r = call.body<InviteRequest>()
+                    call.respond(store.issue(call.token(), call.adminSession(), call.id(), r.role, r.mayInvite))
+                }
+            }
+            get("/invites") { call.checked { call.respond(store.invites(call.token(), call.adminSession(), call.id())) } }
+            delete("/invites/{inviteId}") {
+                call.checked {
+                    store.cancelInvite(call.token(), call.adminSession(), call.id(), call.parameters["inviteId"].orEmpty())
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
+            get("/devices") { call.checked { call.respond(store.devices(call.token(), call.adminSession(), call.id())) } }
+            delete("/devices/{deviceId}") {
+                call.checked {
+                    store.revoke(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty())
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
+            get("/audit") { call.checked { call.respond(store.audit(call.token(), call.adminSession(), call.id())) } }
+            webSocket("/channel/{channelId}") {
+                val id = call.id()
+                val token = call.token()
+                relaySocket(relay, admit = { channel, pin, session, joined ->
+                    store.admit(token, id, channel, pin, session, joined)
+                }, leave = { channel, sessionId -> store.leave(id, channel, sessionId) })
+            }
+        }
+    }
+}

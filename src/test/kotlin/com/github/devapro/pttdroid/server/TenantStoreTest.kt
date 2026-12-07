@@ -1,0 +1,101 @@
+package com.github.devapro.pttdroid.server
+
+import com.github.devapro.pttdroid.server.routing.*
+import com.github.devapro.pttdroid.server.domain.PttSession
+import com.github.devapro.pttdroid.server.domain.PttChannel
+import com.github.devapro.pttdroid.server.domain.FloorRequestResult
+import io.ktor.websocket.Frame
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import java.nio.file.Files
+import kotlin.test.*
+
+class TenantStoreTest {
+    private val superToken = "a".repeat(64)
+    private val pin = "006123"
+    private fun config(root: java.nio.file.Path) = testConfig(accessToken = "legacy").copy(
+        multiTenantEnabled = true, tenantDataDir = root.toString(), superAdminToken = superToken,
+        adminPassword = pin,
+    )
+    @Test fun isolation_roles_invites_and_revocation() = runBlocking {
+        val root = Files.createTempDirectory("tenants")
+        try {
+            val cfg = config(root)
+            val s = TenantStore(cfg)
+            val admin = s.elevate(superToken, pin).token
+            val friends = s.create(superToken, admin, "Amici")
+            val familyInvite = s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false)
+            val family = s.activate(familyInvite.code, "Parent", pin, null)
+            assertFailsWith<TenantDenied> { s.activate(familyInvite.code, "Replay", pin, null) }
+            val friendInvite = s.issue(superToken, admin, friends.id, TenantRole.ADMIN, false)
+            val child = s.activate(friendInvite.code, "Child", pin, null)
+            val childAdmin = s.elevate(child.token, pin).token
+            assertFailsWith<TenantDenied> { s.catalog(child.token, FAMILY_TENANT) }
+            assertFailsWith<TenantDenied> { s.catalog(family.token, friends.id) }
+            assertFailsWith<TenantDenied> { s.catalog("legacy", FAMILY_TENANT) }
+            assertFailsWith<TenantDenied> { s.create(child.token, childAdmin, "Forbidden") }
+            assertFailsWith<TenantDenied> { s.issue(child.token, childAdmin, friends.id, TenantRole.ADMIN, false) }
+            assertFailsWith<TenantDenied> { s.issue(child.token, childAdmin, FAMILY_TENANT, TenantRole.MEMBER, false) }
+            assertEquals(20, s.catalog(child.token, friends.id).channels.size)
+            val invite = s.issue(child.token, childAdmin, friends.id, TenantRole.MEMBER, false)
+            val peer = s.activate(invite.code, "Peer", pin, null)
+            var one: PttChannel? = null
+            var two: PttChannel? = null
+            var revoked = false
+            val a = PttSession("a", "Parent", 8)
+            val b = PttSession("b", "Peer", 8) { revoked = true }
+            assertNull(s.admit(family.token, FAMILY_TENANT, 1, null, a) { one = it })
+            assertNull(s.admit(peer.token, friends.id, 1, null, b) { two = it })
+            assertNotSame(one, two)
+            assertEquals(FloorRequestResult.GRANTED, one!!.requestFloor("a"))
+            assertEquals(FloorRequestResult.GRANTED, two!!.requestFloor("b"))
+            while (b.outgoing.tryReceive().isSuccess) {}
+            assertTrue(one!!.relayAudio("a", Frame.Binary(true, byteArrayOf(1,2))))
+            assertTrue(b.outgoing.tryReceive().isFailure)
+            assertEquals(listOf("Parent"), s.presence(family.token, FAMILY_TENANT, emptyMap()).channels.single().listeners)
+            assertEquals(listOf("Peer"), s.presence(child.token, friends.id, emptyMap()).channels.single().listeners)
+            s.revoke(child.token, childAdmin, friends.id, peer.deviceId)
+            assertTrue(revoked)
+            assertEquals(0, two!!.peerCount())
+            assertFailsWith<TenantDenied> { s.catalog(peer.token, friends.id) }
+            assertEquals(1, one!!.peerCount())
+            val extra = s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false)
+            s.activate(extra.code, "Child", "", child.token)
+            assertEquals(setOf(FAMILY_TENANT, friends.id), s.list(child.token).map { it.tenant.id }.toSet())
+            val restarted = TenantStore(cfg)
+            assertEquals(2, restarted.list(child.token).size)
+            assertFailsWith<TenantDenied> { restarted.issue(child.token, childAdmin, friends.id, TenantRole.MEMBER, false) }
+            val raw = Files.readString(root.resolve("tenants.json"))
+            assertFalse(raw.contains(child.token)); assertFalse(raw.contains(familyInvite.code))
+        } finally { root.toFile().deleteRecursively() }
+    }
+    @Test fun limits_and_atomic_redemption() = runBlocking {
+        val root = Files.createTempDirectory("tenants-limits")
+        try {
+            val s = TenantStore(config(root))
+            val admin = s.elevate(superToken, pin).token
+            repeat(3) { s.create(superToken, admin, "Tenant $it") }
+            assertFailsWith<TenantConflict> { s.create(superToken, admin, "Fifth") }
+            assertFailsWith<IllegalArgumentException> { s.delete(superToken, admin, FAMILY_TENANT) }
+            s.configure(superToken, admin, FAMILY_TENANT, "Family", 1, false, false)
+            val i = s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false)
+            val results = List(2) { async { runCatching { s.activate(i.code, "Device", pin, null) }.isSuccess } }.map { it.await() }
+            assertEquals(1, results.count { it })
+            val second = s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false)
+            assertFailsWith<TenantConflict> { s.activate(second.code, "Extra", pin, null) }
+        } finally { root.toFile().deleteRecursively() }
+    }
+    @Test fun pin_rate_limit_and_expiry() = runBlocking {
+        val root = Files.createTempDirectory("tenants-pin")
+        try {
+            var now = 100L
+            val s = TenantStore(config(root)) { now }
+            repeat(5) { assertFailsWith<TenantDenied> { s.elevate(superToken, "000000") } }
+            assertFailsWith<TenantDenied> { s.elevate(superToken, pin) }
+            now += 60_001L
+            val admin = s.elevate(superToken, pin).token
+            now += 900_001L
+            assertFailsWith<TenantDenied> { s.create(superToken, admin, "Expired") }
+        } finally { root.toFile().deleteRecursively() }
+    }
+}
