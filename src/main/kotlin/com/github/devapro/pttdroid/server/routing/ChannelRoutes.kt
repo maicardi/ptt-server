@@ -178,8 +178,8 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
         }
         val peers = channel.peerCount()
         log.info(
-            "Session {} ({}) joined channel {} — {} peer(s)",
-            session.id, session.name, channelId, peers,
+            "Session {} ({}) joined channel {} — {} peer(s) — protocol v{}",
+            session.id, session.name, channelId, peers, session.protocolVersion,
         )
 
         // Welcome was enqueued atomically at admission under the channel mutex.

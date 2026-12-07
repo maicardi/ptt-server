@@ -6,6 +6,8 @@ import com.github.devapro.pttdroid.server.protocol.Welcome
 import com.github.devapro.pttdroid.server.protocol.Peers
 import com.github.devapro.pttdroid.server.protocol.ProtocolError
 import io.ktor.websocket.Frame
+import org.slf4j.LoggerFactory
+import java.util.Locale
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,6 +27,23 @@ class PttChannel(val id: Int) {
     private var floorHolderId: String? = null
     private var floorEncoding = "pcm16le"
     private var streamId = 0
+    private val log = LoggerFactory.getLogger("PttAudio")
+    private var burstStart = 0L
+    private var burstBytes = 0L
+    private var burstFrames = 0L
+    private var burstPcmBytes = 0L
+    private var burstName = ""
+
+    private fun nextEncoding() = if (sessions.values.all { it.protocolVersion == 2 }) "opus" else "pcm16le"
+    private fun codecLabel() = if (floorEncoding == "opus") "OPUS" else "PCM"
+    private fun finishBurst(reason: String) {
+        if (floorHolderId == null) return
+        val elapsed = (System.nanoTime() - burstStart).coerceAtLeast(0L) / 1e9
+        val audioSeconds = burstPcmBytes / 32000.0
+        val kbps = if (audioSeconds > 0) burstBytes * 8 / audioSeconds / 1000 else 0.0
+        log.info("TX END | CH {} | {} | {} | stream={} | duration_s={} | audio_s={} | packets={} | bytes={} | kbps={} | reason={}",
+            id, burstName, codecLabel(), streamId, String.format(Locale.ROOT,"%.3f",elapsed), String.format(Locale.ROOT,"%.3f",audioSeconds), burstFrames, burstBytes, String.format(Locale.ROOT,"%.2f",kbps), reason)
+    }
 
     suspend fun join(session: PttSession): Int = mutex.withLock {
         admitLocked(session)
@@ -51,10 +70,11 @@ class PttChannel(val id: Int) {
     suspend fun leave(sessionId: String): Int = mutex.withLock {
         if (sessions.remove(sessionId) == null) return@withLock sessions.size
         if (floorHolderId == sessionId) {
+            finishBurst("disconnect")
             floorHolderId = null
             broadcastFloorLocked()
         }
-        broadcastLocked(Peers(sessions.size))
+        broadcastLocked(Peers(sessions.size, nextEncoding()))
         sessions.size
     }
 
@@ -63,9 +83,13 @@ class PttChannel(val id: Int) {
         val holder = floorHolderId
         when (holder) {
             null -> {
-                floorEncoding = if (sessions.values.all { it.protocolVersion == 2 }) "opus" else "pcm16le"
+                floorEncoding = nextEncoding()
                 streamId++
                 floorHolderId = sessionId
+                burstStart = System.nanoTime()
+                burstBytes = 0; burstFrames = 0; burstPcmBytes = 0
+                burstName = sessions[sessionId]?.name.orEmpty().replace(Regex("[\\r\\n\\t]"), " ")
+                log.info("TX START | CH {} | {} | {} | stream={} | legacy_peers={}", id, burstName, codecLabel(), streamId, sessions.values.count { it.protocolVersion != 2 })
                 broadcastFloorLocked()
                 FloorRequestResult.GRANTED
             }
@@ -86,6 +110,7 @@ class PttChannel(val id: Int) {
     /** Returns true when [sessionId] actually held the floor and it was released. */
     suspend fun releaseFloor(sessionId: String): Boolean = mutex.withLock {
         if (floorHolderId != sessionId) return@withLock false
+        finishBurst("release")
         floorHolderId = null
         broadcastFloorLocked()
         true
@@ -123,6 +148,9 @@ class PttChannel(val id: Int) {
             }
             return@withLock true // handled, not a floor violation
         }
+        burstBytes += payload.size.toLong()
+        burstFrames++
+        burstPcmBytes += if (opus) 1280L else payload.size.toLong()
         // Every v2 downlink packet identifies its codec and talk burst even if a control
         // message was evicted from a slow receiver's outbound queue.
         val header = byteArrayOf(
@@ -142,6 +170,7 @@ class PttChannel(val id: Int) {
     }
 
     suspend fun revokeAll() = mutex.withLock {
+        finishBurst("revoke")
         val previous = sessions.values.toList()
         sessions.clear()
         floorHolderId = null
@@ -159,9 +188,9 @@ class PttChannel(val id: Int) {
     private fun admitLocked(session: PttSession) {
         sessions[session.id] = session
         // Enqueue welcome and the current floor atomically before any audio can be relayed.
-        session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion))
+        session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion, nextEncoding = nextEncoding()))
         if (floorHolderId != null) session.send(floorMessageFor(session.id))
-        broadcastLocked(Peers(sessions.size), exceptId = session.id)
+        broadcastLocked(Peers(sessions.size, nextEncoding()), exceptId = session.id)
     }
 
     private fun floorMessageFor(recipientId: String): Floor {
@@ -170,7 +199,7 @@ class PttChannel(val id: Int) {
             holderId = holderId,
             holderName = holderId?.let { sessions[it]?.name },
             isSelf = holderId != null && holderId == recipientId,
-            encoding = if (holderId == null) "pcm16le" else floorEncoding,
+            encoding = if (holderId == null) nextEncoding() else floorEncoding,
             streamId = streamId,
         )
     }

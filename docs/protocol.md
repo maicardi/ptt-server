@@ -242,3 +242,6 @@ Uplink: one raw packet per 40 ms (Opus 16 kHz mono VOIP VBR 24 kbps, DTX off,
 maximum 1275 bytes; PCM unchanged). Downlink to v2: byte 0 = codec (0 PCM,
 1 Opus), bytes 1–4 = big-endian stream ID, remainder = payload.
 Legacy downlink is unchanged. The relay does not decode or transcode.
+
+### Codec diagnostics
+Welcome and Peers include optional `nextEncoding` for the next floor grant; Floor encoding is authoritative during a burst. TX START / TX END logs record negotiated encoding, accepted payload bytes and packets, wall duration and nominal audio duration (40 ms per Opus packet), and average payload kbps. No audio or credentials are logged.
