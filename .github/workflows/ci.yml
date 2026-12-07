@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/multitenant']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -39,9 +39,11 @@ jobs:
           path: build/reports/tests/
 
       - name: Distribution tarball
+        if: github.ref != 'refs/heads/feature/multitenant'
         run: ./gradlew distTar
 
       - name: Upload distribution
+        if: github.ref != 'refs/heads/feature/multitenant'
         uses: actions/upload-artifact@v4
         with:
           name: ptt-server-dist

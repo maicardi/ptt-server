@@ -27,6 +27,9 @@ services:
       PTT_AUTH_TOKEN: ${PTT_AUTH_TOKEN:-}
       PTT_ADMIN_PASSWORD: ${PTT_ADMIN_PASSWORD:-}
       PTT_CHANNEL_FILE: /app/certs/channels.json
+      PTT_MULTITENANT_ENABLED: ${PTT_MULTITENANT_ENABLED:-false}
+      PTT_TENANT_DATA_DIR: /app/certs/tenants
+      PTT_SUPER_ADMIN_TOKEN: ${PTT_SUPER_ADMIN_TOKEN:-}
     volumes:
       # The TLS keypair, so a restart does not invalidate every client's pinned fingerprint.
       - ptt-certs:/app/certs

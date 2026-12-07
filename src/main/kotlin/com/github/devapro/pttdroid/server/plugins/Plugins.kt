@@ -4,6 +4,7 @@ import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.routing.channelRoutes
+import com.github.devapro.pttdroid.server.routing.tenantRoutes
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
@@ -62,6 +63,6 @@ fun Application.pttModule(
     }
 
     routing {
-        channelRoutes(config, registry)
+        if (config.multiTenantEnabled) tenantRoutes(config) else channelRoutes(config, registry)
     }
 }

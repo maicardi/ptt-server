@@ -1,0 +1,318 @@
+package com.github.devapro.pttdroid.server.routing
+
+import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.domain.ChannelRegistry
+import com.github.devapro.pttdroid.server.domain.PttChannel
+import com.github.devapro.pttdroid.server.domain.PttSession
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+internal const val FAMILY_TENANT = "family"
+internal const val TENANT_CHANNELS = 20
+internal const val MAX_TENANTS = 4
+private const val INVITE_MS = 86_400_000L
+private const val ADMIN_MS = 900_000L
+
+@Serializable internal data class TenantInfo(val id: String, val name: String, val maxDevices: Int = 50, val memberInvites: Boolean = false, val suspended: Boolean = false)
+@Serializable internal enum class TenantRole { MEMBER, ADMIN }
+@Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
+@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>)
+@Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean)
+@Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean)
+@Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean)
+@Serializable internal data class InviteInfo(val id: String, val expiresAt: Long)
+@Serializable internal data class IssuedInvite(val id: String, val code: String, val expiresAt: Long)
+@Serializable internal data class ActivatedDevice(val deviceId: String, val token: String)
+@Serializable internal data class AdminSession(val token: String, val expiresAt: Long)
+@Serializable internal data class AuditEntry(val at: Long, val actor: String, val tenantId: String, val action: String)
+@Serializable private data class TenantData(
+    val tenants: List<TenantInfo> = listOf(TenantInfo(FAMILY_TENANT, "Famiglia")),
+    val devices: List<DeviceRecord> = emptyList(),
+    val invites: List<InviteRecord> = emptyList(),
+    val audit: List<AuditEntry> = emptyList(),
+    val superPinVerifier: String,
+)
+internal class TenantDenied : IllegalStateException()
+internal class TenantConflict : IllegalStateException()
+
+/** Single authority lock: membership checks, admission, revocation and durable mutations serialize.
+ * No token or invite code is persisted in clear text. Channel state is scoped to an immutable UUID.
+ */
+internal class TenantStore(private val config: ServerConfig, private val clock: () -> Long = System::currentTimeMillis) {
+    private val lock = Mutex()
+    private val random = SecureRandom()
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val root = Path.of(config.tenantDataDir).toAbsolutePath()
+    private val file = root.resolve("tenants.json")
+    private val superHash = hash(config.superAdminToken)
+    private data class Elevated(val actor: String, val expiry: Long)
+    private data class Live(val tenant: String, val device: String, val channel: Int, val session: PttSession)
+    private data class Space(val registry: ChannelRegistry, val directory: ChannelDirectory)
+    private val spaces = mutableMapOf<String, Space>()
+    private val live = mutableMapOf<String, Live>()
+    private val elevated = mutableMapOf<String, Elevated>()
+    private val attempts = mutableMapOf<String, Pair<Int, Long>>()
+    private var data: TenantData
+
+    init {
+        require(config.tenantDataDir.isNotBlank())
+        require(config.superAdminToken.matches(Regex("[0-9a-fA-F]{64,128}")) && config.superAdminToken != config.accessToken) { "A separate high entropy super admin credential is required" }
+        require(validPin(config.adminPassword)) { "Super admin PIN must be six ASCII digits" }
+        Files.createDirectories(root)
+        data = if (Files.exists(file)) json.decodeFromString<TenantData>(Files.readString(file)) else {
+            // Refuse to silently discard legacy channels above 20. Production migration remains offline.
+            val legacy = config.channelFile.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+            val target = root.resolve("$FAMILY_TENANT-channels.json")
+            if (legacy != null && Files.exists(legacy) && !Files.exists(target)) {
+                val tree = json.parseToJsonElement(Files.readString(legacy)).jsonObject
+                val rows = tree["channels"]?.jsonArray.orEmpty()
+                require(rows.all { it.jsonObject.getValue("id").jsonPrimitive.int in 1..TENANT_CHANNELS }) { "Legacy channels above 20 require explicit migration" }
+                atomicWrite(target, tree.toString())
+            }
+            TenantData(superPinVerifier = verifier(config.adminPassword)).also { persist(it) }
+        }
+        require(data.tenants.size in 1..MAX_TENANTS && data.tenants.count { it.id == FAMILY_TENANT } == 1)
+        require(data.tenants.map { it.id }.distinct().size == data.tenants.size)
+        require(data.tenants.all { it.id == FAMILY_TENANT || runCatching { UUID.fromString(it.id).toString() == it.id }.getOrDefault(false) })
+    }
+
+    private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun secret() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+    private fun validPin(pin: String) = pin.length == 6 && pin.all { it in '0'..'9' }
+    private fun derive(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 120_000, 256)
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword() }
+    }
+    private fun verifier(pin: String): String {
+        require(validPin(pin))
+        val salt = ByteArray(16).also(random::nextBytes)
+        return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(derive(pin, salt))
+    }
+    private fun verify(pin: String, value: String): Boolean {
+        if (!validPin(pin)) return false
+        val (salt, expected) = value.split(':', limit = 2)
+        return MessageDigest.isEqual(derive(pin, Base64.getDecoder().decode(salt)), Base64.getDecoder().decode(expected))
+    }
+    private fun atomicWrite(path: Path, value: String) {
+        val tmp = Files.createTempFile(root, ".tenant-", ".tmp")
+        try {
+            Files.writeString(tmp, value)
+            Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(tmp) }
+    }
+    private fun persist(next: TenantData) { atomicWrite(file, json.encodeToString(TenantData.serializer(), next)); data = next }
+    private fun mutate(next: TenantData, actor: String, tenant: String, action: String) =
+        persist(next.copy(audit = (next.audit + AuditEntry(clock(), actor, tenant, action)).takeLast(2000)))
+    private fun actor(token: String): String {
+        if (token.length !in 32..128) throw TenantDenied()
+        val h = hash(token)
+        if (secretEquals(h, superHash)) return "super"
+        return data.devices.firstOrNull { secretEquals(it.tokenHash, h) }?.id ?: throw TenantDenied()
+    }
+    private fun tenant(id: String) = data.tenants.firstOrNull { it.id == id } ?: throw TenantDenied()
+    private fun membership(actor: String, id: String): Membership {
+        val t = tenant(id)
+        if (t.suspended) throw TenantDenied()
+        if (actor == "super") return Membership(id, TenantRole.ADMIN, true)
+        return data.devices.firstOrNull { it.id == actor }?.memberships?.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+    }
+    private fun elevation(token: String, session: String): String {
+        val id = actor(token)
+        val e = elevated[hash(session)] ?: throw TenantDenied()
+        if (e.actor != id || e.expiry <= clock()) throw TenantDenied()
+        return id
+    }
+    private fun admin(token: String, session: String, id: String): String {
+        val a = elevation(token, session)
+        if (membership(a, id).role != TenantRole.ADMIN) throw TenantDenied()
+        return a
+    }
+    private fun superAdmin(token: String, session: String): String {
+        val a = elevation(token, session)
+        if (a != "super") throw TenantDenied()
+        return a
+    }
+    private fun space(id: String): Space = spaces.getOrPut(id) {
+        tenant(id)
+        val r = ChannelRegistry()
+        Space(r, ChannelDirectory(config.copy(maxChannel = TENANT_CHANNELS, adminPassword = "", channelFile = root.resolve("$id-channels.json").toString()), r))
+    }
+
+    suspend fun list(token: String): List<TenantAccess> = lock.withLock {
+        val a = actor(token)
+        data.tenants.filter { !it.suspended }.mapNotNull { t ->
+            if (a == "super") TenantAccess(t, TenantRole.ADMIN, true)
+            else data.devices.first { it.id == a }.memberships.firstOrNull { it.tenantId == t.id }?.let { TenantAccess(t, it.role, t.id != FAMILY_TENANT && (it.role == TenantRole.ADMIN || (t.memberInvites && it.mayInvite))) }
+        }
+    }
+    suspend fun elevate(token: String, pin: String): AdminSession = lock.withLock {
+        val a = actor(token)
+        val now = clock()
+        val prior = attempts[a]?.takeIf { now - it.second < 60_000 }
+        if ((prior?.first ?: 0) >= 5) throw TenantDenied()
+        val verifier = if (a == "super") data.superPinVerifier else data.devices.first { it.id == a }.pinVerifier
+        if (!verify(pin, verifier)) {
+            attempts[a] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
+            throw TenantDenied()
+        }
+        attempts.remove(a)
+        elevated.entries.removeIf { it.value.expiry <= now || it.value.actor == a }
+        val s = secret()
+        elevated[hash(s)] = Elevated(a, now + ADMIN_MS)
+        AdminSession(s, now + ADMIN_MS)
+    }
+    suspend fun endElevation(token: String, session: String) = lock.withLock {
+        elevation(token, session)
+        elevated.remove(hash(session))
+        Unit
+    }
+    suspend fun all(token: String, session: String): List<TenantInfo> = lock.withLock { superAdmin(token, session); data.tenants }
+    suspend fun create(token: String, session: String, name: String): TenantInfo = lock.withLock {
+        val a = superAdmin(token, session)
+        if (data.tenants.size >= MAX_TENANTS) throw TenantConflict()
+        require(name.trim().length in 1..64)
+        val t = TenantInfo(UUID.randomUUID().toString(), name.trim())
+        mutate(data.copy(tenants = data.tenants + t), a, t.id, "tenant_create")
+        t
+    }
+    suspend fun configure(token: String, session: String, id: String, name: String, maxDevices: Int, memberInvites: Boolean, suspended: Boolean): TenantInfo = lock.withLock {
+        val a = superAdmin(token, session)
+        val t = tenant(id)
+        require(name.trim().length in 1..64 && maxDevices in 1..1000)
+        require(id != FAMILY_TENANT || (!memberInvites && !suspended))
+        require(data.devices.count { d -> d.memberships.any { it.tenantId == id } } <= maxDevices)
+        val next = t.copy(name = name.trim(), maxDevices = maxDevices, memberInvites = memberInvites, suspended = suspended)
+        mutate(data.copy(tenants = data.tenants.map { if (it.id == id) next else it }), a, id, "tenant_configure")
+        if (suspended) revokeLive(id, null)
+        next
+    }
+    suspend fun rename(token: String, session: String, id: String, name: String): TenantInfo = lock.withLock {
+        val a = admin(token, session, id)
+        require(name.trim().length in 1..64)
+        val next = tenant(id).copy(name = name.trim())
+        mutate(data.copy(tenants = data.tenants.map { if (it.id == id) next else it }), a, id, "tenant_rename")
+        next
+    }
+    suspend fun delete(token: String, session: String, id: String) = lock.withLock {
+        val a = superAdmin(token, session)
+        tenant(id)
+        require(id != FAMILY_TENANT)
+        mutate(data.copy(tenants = data.tenants.filterNot { it.id == id },
+            devices = data.devices.map { it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) }.filter { it.memberships.isNotEmpty() },
+            invites = data.invites.filterNot { it.tenantId == id }), a, id, "tenant_delete")
+        revokeLive(id, null)
+        spaces.remove(id)
+        Unit
+    }
+    suspend fun issue(token: String, session: String, id: String, role: TenantRole, mayInvite: Boolean): IssuedInvite = lock.withLock {
+        val a = elevation(token, session)
+        val m = membership(a, id)
+        val t = tenant(id)
+        if (a != "super" && (id == FAMILY_TENANT || role != TenantRole.MEMBER ||
+            (m.role != TenantRole.ADMIN && !(t.memberInvites && m.mayInvite)) ||
+            (mayInvite && (m.role != TenantRole.ADMIN || !t.memberInvites)))) throw TenantDenied()
+        require(id != FAMILY_TENANT || !mayInvite)
+        require(!mayInvite || t.memberInvites)
+        val now = clock()
+        val valid = data.invites.filter { it.expiresAt > now }
+        if (valid.count { it.tenantId == id } >= 100) throw TenantConflict()
+        val code = secret()
+        val i = InviteRecord(UUID.randomUUID().toString(), id, hash(code), now + INVITE_MS, role, mayInvite)
+        mutate(data.copy(invites = valid + i), a, id, "invite_create")
+        IssuedInvite(i.id, code, i.expiresAt)
+    }
+    suspend fun invites(token: String, session: String, id: String): List<InviteInfo> = lock.withLock {
+        admin(token, session, id)
+        data.invites.filter { it.tenantId == id && it.expiresAt > clock() }.map { InviteInfo(it.id, it.expiresAt) }
+    }
+    suspend fun cancelInvite(token: String, session: String, id: String, inviteId: String) = lock.withLock {
+        val a = admin(token, session, id)
+        if (id == FAMILY_TENANT && a != "super") throw TenantDenied()
+        if (data.invites.none { it.tenantId == id && it.id == inviteId }) throw TenantDenied()
+        mutate(data.copy(invites = data.invites.filterNot { it.tenantId == id && it.id == inviteId }), a, id, "invite_revoke")
+    }
+    suspend fun activate(code: String, name: String, pin: String, existingToken: String?): ActivatedDevice = lock.withLock {
+        require(code.length == 43 && name.trim().length in 1..32)
+        val i = data.invites.firstOrNull { it.expiresAt > clock() && secretEquals(it.hash, hash(code)) } ?: throw TenantDenied()
+        val t = tenant(i.tenantId)
+        if (t.suspended) throw TenantDenied()
+        val existing = existingToken?.let { a -> val id = actor(a); if (id == "super") throw TenantDenied(); data.devices.first { it.id == id } }
+        if (existing?.memberships?.any { it.tenantId == t.id } == true) throw TenantConflict()
+        if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
+        val issued = existingToken ?: secret()
+        val d = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(issued), verifier(pin), emptyList())
+        val next = d.copy(memberships = d.memberships + Membership(t.id, i.role, i.mayInvite))
+        mutate(data.copy(devices = data.devices.filterNot { it.id == d.id } + next, invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
+        ActivatedDevice(d.id, issued)
+    }
+    suspend fun devices(token: String, session: String, id: String): List<DeviceInfo> = lock.withLock {
+        admin(token, session, id)
+        data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite) } }
+    }
+    suspend fun setRole(token: String, session: String, id: String, device: String, role: TenantRole, mayInvite: Boolean) = lock.withLock {
+        val a = superAdmin(token, session)
+        val t = tenant(id)
+        require(!mayInvite || (id != FAMILY_TENANT && t.memberInvites))
+        val d = data.devices.firstOrNull { it.id == device && it.memberships.any { m -> m.tenantId == id } } ?: throw TenantDenied()
+        mutate(data.copy(devices = data.devices.map { if (it.id == d.id) it.copy(memberships = it.memberships.map { m -> if (m.tenantId == id) m.copy(role = role, mayInvite = mayInvite) else m }) else it }), a, id, "role_change")
+        elevated.entries.removeIf { it.value.actor == device }
+    }
+    suspend fun revoke(token: String, session: String, id: String, device: String) = lock.withLock {
+        val a = admin(token, session, id)
+        val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
+        val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+        if (a != "super" && (m.role == TenantRole.ADMIN || id == FAMILY_TENANT)) throw TenantDenied()
+        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) else it }.filter { it.memberships.isNotEmpty() }), a, id, "member_revoke")
+        elevated.entries.removeIf { it.value.actor == device }
+        revokeLive(id, device)
+    }
+    private suspend fun revokeLive(id: String, device: String?) = withContext(NonCancellable) {
+        for (l in live.values.filter { it.tenant == id && (device == null || it.device == device) }) {
+            spaces[id]?.registry?.leaveChannel(l.channel, l.session.id)
+            l.session.revoke()
+            live.remove(l.session.id)
+        }
+    }
+    suspend fun audit(token: String, session: String, id: String): List<AuditEntry> = lock.withLock {
+        admin(token, session, id)
+        data.audit.filter { it.tenantId == id }
+    }
+    suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
+        membership(actor(token), id); space(id).directory.catalog()
+    }
+    suspend fun presence(token: String, id: String, pins: Map<Int, String>): PresenceCatalog = lock.withLock {
+        membership(actor(token), id); space(id).directory.presence(pins)
+    }
+    suspend fun updateChannels(token: String, session: String, id: String, change: ChannelUpdate): ChannelCatalog? = lock.withLock {
+        val a = admin(token, session, id)
+        space(id).directory.update(change)?.also { mutate(data, a, id, "channels_update") }
+    }
+    suspend fun admit(token: String, id: String, channel: Int, pin: String?, session: PttSession, joined: (PttChannel?) -> Unit): String? = lock.withLock {
+        val a = try { actor(token).also { membership(it, id) } } catch (_: TenantDenied) { return@withLock "unauthorized" }
+        if (channel !in 1..TENANT_CHANNELS) return@withLock "invalid_channel"
+        val s = space(id)
+        s.directory.admit(channel, pin) {
+            val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
+            if (p != null) live[session.id] = Live(id, a, channel, session)
+            joined(p)
+        }
+    }
+    suspend fun leave(id: String, channel: Int, sessionId: String) = lock.withLock {
+        spaces[id]?.registry?.leaveChannel(channel, sessionId)
+        live.remove(sessionId)
+        Unit
+    }
+}

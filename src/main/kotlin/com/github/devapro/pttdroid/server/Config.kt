@@ -22,6 +22,9 @@ data class ServerConfig(
     val trustForwardedHeaders: Boolean,
     val adminPassword: String = "",
     val channelFile: String = "",
+    val multiTenantEnabled: Boolean = false,
+    val tenantDataDir: String = "",
+    val superAdminToken: String = "",
 ) {
     val channelRange: IntRange get() = 1..maxChannel
 
@@ -70,6 +73,9 @@ data class ServerConfig(
             trustForwardedHeaders = env("PTT_TRUST_FORWARDED_HEADERS").toBooleanOr(false),
             adminPassword = env("PTT_ADMIN_PASSWORD").orEmpty(),
             channelFile = env("PTT_CHANNEL_FILE") ?: "channels.json",
+            multiTenantEnabled = env("PTT_MULTITENANT_ENABLED").toBooleanOr(false),
+            tenantDataDir = env("PTT_TENANT_DATA_DIR") ?: "tenants",
+            superAdminToken = env("PTT_SUPER_ADMIN_TOKEN").orEmpty(),
         )
 
         private fun String?.toIntOr(default: Int, allowed: IntRange): Int {

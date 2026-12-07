@@ -117,117 +117,127 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
             return@webSocket
         }
 
-        val requestedVersion = call.request.queryParameters["v"]
-        val version = requestedVersion?.toIntOrNull() ?: 1
-        if ((requestedVersion != null && requestedVersion.toIntOrNull() == null) || version !in 1..PROTOCOL_VERSION) {
-            rejectHandshake(
-                ErrorCodes.UNSUPPORTED_VERSION,
-                "Server speaks protocol v$PROTOCOL_VERSION, client asked for v$version",
-            )
-            return@webSocket
-        }
-
-        val negotiatedVersion = if (version == 2 || call.request.headers["X-PTT-Protocol"] == "2") 2 else 1
-
-        // The old server routed /channel/* and never read the wildcard, so every client on
-        // every channel shared one global broadcast group. Parse and validate it properly.
-        val channelId = call.parameters["channelId"]?.toIntOrNull()
-        if (channelId == null || channelId !in config.channelRange) {
-            rejectHandshake(
-                ErrorCodes.INVALID_CHANNEL,
-                "Channel must be an integer in ${config.channelRange}",
-            )
-            return@webSocket
-        }
-
-        val session = PttSession(
-            id = UUID.randomUUID().toString(),
-            name = call.request.queryParameters["name"]
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.take(MAX_NAME_LENGTH)
-                ?: DEFAULT_NAME,
-            queueCapacity = config.outboundQueueSize,
-            onRevoked = { coroutineContext[Job]?.cancel() },
-            protocolVersion = negotiatedVersion,
-            ignoreSameName = call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
-        )
-
-        // One writer coroutine per session. Nothing else ever touches this socket's outgoing
-        // side, so a stalled or failed write is contained to this session alone.
-        val writer = launch {
-            try {
-                for (frame in session.outgoing) {
-                    outgoing.send(frame)
-                }
-            } catch (_: ClosedReceiveChannelException) {
-                // Session ended; normal.
-            } catch (_: CancellationException) {
-                throw CancellationException("writer cancelled")
-            } catch (e: Exception) {
-                log.debug("Writer for session {} stopped: {}", session.id, e.toString())
-            }
-        }
-
-        var admitted: com.github.devapro.pttdroid.server.domain.PttChannel? = null
-        val denied = directory.admit(channelId, call.request.headers["X-PTT-Channel-Pin"]) {
-            admitted = registry.tryJoinChannel(channelId, session, config.maxSessionsPerChannel)
-        }
-        if (denied != null) {
-            session.closeQueue()
-            writer.cancel()
-            rejectHandshake(denied, when (denied) {
-                "channel_disabled" -> "Channel disabled"
-                "channel_pin_rate_limited" -> "Too many PIN attempts; try again in 60 seconds"
-                else -> "Channel PIN required or invalid"
-            })
-            return@webSocket
-        }
-        val channel = admitted
-        if (channel == null) {
-            session.closeQueue()
-            writer.cancel()
-            rejectHandshake(
-                ErrorCodes.CHANNEL_FULL,
-                "Channel $channelId already has ${config.maxSessionsPerChannel} listeners",
-            )
-            return@webSocket
-        }
-        val peers = channel.peerCount()
-        log.info(
-            "Session {} ({}) joined channel {} — {} peer(s) — protocol v{}",
-            session.id, session.name, channelId, peers, session.protocolVersion,
-        )
-
-        // Welcome was enqueued atomically at admission under the channel mutex.
-
-        try {
-            for (frame in incoming) {
-                when (frame) {
-                    is Frame.Binary -> handleAudio(session, channel, frame, config)
-                    is Frame.Text -> handleControl(session, channel, frame, channelId)
-                    else -> Unit // ping/pong/close are handled by the engine
-                }
-            }
-        } catch (_: ClosedReceiveChannelException) {
-            // Client closed the connection; normal.
-        } catch (_: CancellationException) {
-            throw CancellationException("session cancelled")
-        } catch (e: Exception) {
-            log.warn("Session {} on channel {} failed: {}", session.id, channelId, e.toString(), e)
-        } finally {
-            withContext(NonCancellable) {
-                registry.leaveChannel(channelId, session.id)
-                session.closeQueue()
-                writer.cancel()
-            }
-            log.info(
-                "Session {} ({}) left channel {} — dropped {} frame(s)",
-                session.id, session.name, channelId, session.dropped,
-            )
-        }
+        relaySocket(config, admit = { id, pin, session, joined ->
+            directory.admit(id, pin) { joined(registry.tryJoinChannel(id, session, config.maxSessionsPerChannel)) }
+        }, leave = { id, sessionId -> registry.leaveChannel(id, sessionId) })
     }
 }
+
+/** Shared audio transport; caller provides an atomic, authorized admission and cleanup. */
+internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.relaySocket(
+    config: ServerConfig,
+    admit: suspend (Int, String?, PttSession, (com.github.devapro.pttdroid.server.domain.PttChannel?) -> Unit) -> String?,
+    leave: suspend (Int, String) -> Unit,
+) {
+    val requestedVersion = call.request.queryParameters["v"]
+    val version = requestedVersion?.toIntOrNull() ?: 1
+    if ((requestedVersion != null && requestedVersion.toIntOrNull() == null) || version !in 1..PROTOCOL_VERSION) {
+        rejectHandshake(
+            ErrorCodes.UNSUPPORTED_VERSION,
+            "Server speaks protocol v$PROTOCOL_VERSION, client asked for v$version",
+        )
+        return
+    }
+
+    val negotiatedVersion = if (version == 2 || call.request.headers["X-PTT-Protocol"] == "2") 2 else 1
+
+    // The old server routed /channel/* and never read the wildcard, so every client on
+    // every channel shared one global broadcast group. Parse and validate it properly.
+    val channelId = call.parameters["channelId"]?.toIntOrNull()
+    if (channelId == null || channelId !in config.channelRange) {
+        rejectHandshake(
+            ErrorCodes.INVALID_CHANNEL,
+            "Channel must be an integer in ${config.channelRange}",
+        )
+        return
+    }
+
+    val session = PttSession(
+        id = UUID.randomUUID().toString(),
+        name = call.request.queryParameters["name"]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(MAX_NAME_LENGTH)
+            ?: DEFAULT_NAME,
+        queueCapacity = config.outboundQueueSize,
+        onRevoked = { coroutineContext[Job]?.cancel() },
+        protocolVersion = negotiatedVersion,
+        ignoreSameName = call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
+    )
+
+    // One writer coroutine per session. Nothing else ever touches this socket's outgoing
+    // side, so a stalled or failed write is contained to this session alone.
+    val writer = launch {
+        try {
+            for (frame in session.outgoing) {
+                outgoing.send(frame)
+            }
+        } catch (_: ClosedReceiveChannelException) {
+            // Session ended; normal.
+        } catch (_: CancellationException) {
+            throw CancellationException("writer cancelled")
+        } catch (e: Exception) {
+            log.debug("Writer for session {} stopped: {}", session.id, e.toString())
+        }
+    }
+
+    var admitted: com.github.devapro.pttdroid.server.domain.PttChannel? = null
+    val denied = admit(channelId, call.request.headers["X-PTT-Channel-Pin"], session) { admitted = it }
+    if (denied != null) {
+        session.closeQueue()
+        writer.cancel()
+        rejectHandshake(denied, when (denied) {
+            "channel_disabled" -> "Channel disabled"
+            "channel_pin_rate_limited" -> "Too many PIN attempts; try again in 60 seconds"
+            else -> "Channel PIN required or invalid"
+        })
+        return
+    }
+    val channel = admitted
+    if (channel == null) {
+        session.closeQueue()
+        writer.cancel()
+        rejectHandshake(
+            ErrorCodes.CHANNEL_FULL,
+            "Channel $channelId already has ${config.maxSessionsPerChannel} listeners",
+        )
+        return
+    }
+    val peers = channel.peerCount()
+    log.info(
+        "Session {} ({}) joined channel {} — {} peer(s) — protocol v{}",
+        session.id, session.name, channelId, peers, session.protocolVersion,
+    )
+
+    // Welcome was enqueued atomically at admission under the channel mutex.
+
+    try {
+        for (frame in incoming) {
+            when (frame) {
+                is Frame.Binary -> handleAudio(session, channel, frame, config)
+                is Frame.Text -> handleControl(session, channel, frame, channelId)
+                else -> Unit // ping/pong/close are handled by the engine
+            }
+        }
+    } catch (_: ClosedReceiveChannelException) {
+        // Client closed the connection; normal.
+    } catch (_: CancellationException) {
+        throw CancellationException("session cancelled")
+    } catch (e: Exception) {
+        log.warn("Session {} on channel {} failed: {}", session.id, channelId, e.toString(), e)
+    } finally {
+        withContext(NonCancellable) {
+            leave(channelId, session.id)
+            session.closeQueue()
+            writer.cancel()
+        }
+        log.info(
+            "Session {} ({}) left channel {} — dropped {} frame(s)",
+            session.id, session.name, channelId, session.dropped,
+        )
+    }
+}
+
 
 /**
  * Header the shared secret travels in.
