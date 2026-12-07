@@ -20,8 +20,8 @@ class PttSession(
     val id: String,
     val name: String,
     queueCapacity: Int,
-    private val onRevoked: () -> Unit = {},
     val protocolVersion: Int = 1,
+    private val onRevoked: () -> Unit = {},
 ) {
     private val outbound = Channel<Frame>(
         capacity = queueCapacity,
