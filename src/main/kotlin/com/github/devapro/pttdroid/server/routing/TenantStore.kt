@@ -28,10 +28,10 @@ private const val ADMIN_MS = 900_000L
 
 @Serializable internal data class TenantInfo(val id: String, val name: String, val maxDevices: Int = 50, val memberInvites: Boolean = false, val suspended: Boolean = false)
 @Serializable internal enum class TenantRole { MEMBER, ADMIN }
-@Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
+@Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
 @Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>)
-@Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean)
-@Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean)
+@Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
+@Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
 @Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean, val issuedBy: String = "super")
 @Serializable internal data class InviteInfo(val id: String, val expiresAt: Long)
 @Serializable internal data class IssuedInvite(val id: String, val code: String, val expiresAt: Long)
@@ -126,7 +126,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     private fun membership(actor: String, id: String): Membership {
         val t = tenant(id)
         if (t.suspended) throw TenantDenied()
-        if (actor == "super") return Membership(id, TenantRole.ADMIN, true)
+        if (actor == "super") return Membership(id, TenantRole.ADMIN, true, true)
         return data.devices.firstOrNull { it.id == actor }?.memberships?.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
     }
     private fun elevation(token: String, session: String): String {
@@ -155,8 +155,8 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     suspend fun list(token: String): List<TenantAccess> = lock.withLock {
         val a = actor(token)
         data.tenants.filter { !it.suspended }.mapNotNull { t ->
-            if (a == "super") TenantAccess(t, TenantRole.ADMIN, true)
-            else data.devices.first { it.id == a }.memberships.firstOrNull { it.tenantId == t.id }?.let { TenantAccess(t, it.role, t.id != FAMILY_TENANT && (it.role == TenantRole.ADMIN || (t.memberInvites && it.mayInvite))) }
+            if (a == "super") TenantAccess(t, TenantRole.ADMIN, true, true)
+            else data.devices.first { it.id == a }.memberships.firstOrNull { it.tenantId == t.id }?.let { TenantAccess(t, it.role, t.id != FAMILY_TENANT && (it.role == TenantRole.ADMIN || (t.memberInvites && it.mayInvite)), it.mayMultiRx) }
         }
     }
     suspend fun elevate(token: String, pin: String): AdminSession = lock.withLock {
@@ -274,7 +274,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     }
     suspend fun devices(token: String, session: String, id: String): List<DeviceInfo> = lock.withLock {
         admin(token, session, id)
-        data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite) } }
+        data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite, it.mayMultiRx) } }
     }
     suspend fun setRole(token: String, session: String, id: String, device: String, role: TenantRole, mayInvite: Boolean) = lock.withLock {
         val a = superAdmin(token, session)
@@ -295,6 +295,14 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
             invites = if (allowed) data.invites else data.invites.filterNot { it.tenantId == id && it.issuedBy == device }), a, id, "member_invite_permission")
         elevated.entries.removeIf { it.value.actor == device }
     }
+    suspend fun setMultiRx(token: String, session: String, id: String, device: String, allowed: Boolean) = lock.withLock {
+        val a = admin(token, session, id)
+        val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
+        val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+        if (a != "super" && m.role == TenantRole.ADMIN) throw TenantDenied()
+        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.map { row -> if (row.tenantId == id) row.copy(mayMultiRx = allowed) else row }) else it }), a, id, "member_multirx_permission")
+        if (!allowed) revokeLive(id, device, true)
+    }
     suspend fun disconnect(token: String, session: String, id: String, device: String) = lock.withLock {
         val a = admin(token, session, id)
         val m = data.devices.firstOrNull { it.id == device }?.memberships?.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
@@ -312,8 +320,8 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         if (data.devices.none { it.id == device }) attempts.remove(device)
         revokeLive(id, device)
     }
-    private suspend fun revokeLive(id: String, device: String?) = withContext(NonCancellable) {
-        for (l in live.values.filter { it.tenant == id && (device == null || it.device == device) }) {
+    private suspend fun revokeLive(id: String, device: String?, receiveOnly: Boolean = false) = withContext(NonCancellable) {
+        for (l in live.values.filter { it.tenant == id && (device == null || it.device == device) && (!receiveOnly || it.session.receiveOnly) }) {
             spaces[id]?.registry?.leaveChannel(l.channel, l.session.id)
             l.session.revoke()
             live.remove(l.session.id)
@@ -336,6 +344,9 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     suspend fun admit(token: String, id: String, channel: Int, pin: String?, session: PttSession, joined: (PttChannel?) -> Unit): String? = lock.withLock {
         val a = try { actor(token).also { membership(it, id) } } catch (_: TenantDenied) { return@withLock "unauthorized" }
         if (channel !in 1..TENANT_CHANNELS) return@withLock "invalid_channel"
+        if (session.receiveOnly && !membership(a, id).mayMultiRx) return@withLock "multi_rx_forbidden"
+        if (!session.receiveOnly && live.values.any { it.device == a && !it.session.receiveOnly }) return@withLock "device_already_connected"
+        if (live.values.any { it.device == a && it.tenant == id && it.channel == channel }) return@withLock "device_already_connected"
         val s = space(id)
         s.directory.admit(channel, pin) {
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)

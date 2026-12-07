@@ -109,6 +109,12 @@ internal fun Route.tenantRoutes(config: ServerConfig) {
                 }
             }
             get("/devices") { call.checked { call.respond(store.devices(call.token(), call.adminSession(), call.id())) } }
+            put("/devices/{deviceId}/multirx-permission") {
+                call.checked {
+                    store.setMultiRx(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty(), call.body<MemberInviteRequest>().allowed)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
             put("/devices/{deviceId}/invite-permission") {
                 call.checked {
                     store.setMemberInvite(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty(), call.body<MemberInviteRequest>().allowed)

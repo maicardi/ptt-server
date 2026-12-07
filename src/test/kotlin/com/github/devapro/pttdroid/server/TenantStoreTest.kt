@@ -59,6 +59,16 @@ class TenantStoreTest {
             assertEquals(0, two!!.peerCount())
             assertFailsWith<TenantDenied> { s.catalog(peer.token, friends.id) }
             assertEquals(1, one!!.peerCount())
+            val rx = PttSession("rx", "Parent", 8, receiveOnly = true)
+            assertEquals("multi_rx_forbidden", s.admit(family.token, FAMILY_TENANT, 2, null, rx) {})
+            s.setMultiRx(superToken, admin, FAMILY_TENANT, family.deviceId, true)
+            var rxChannel: PttChannel? = null
+            assertNull(s.admit(family.token, FAMILY_TENANT, 2, null, rx) { rxChannel = it })
+            assertEquals(FloorRequestResult.BUSY, rxChannel!!.requestFloor("rx"))
+            assertEquals("device_already_connected", s.admit(family.token, FAMILY_TENANT, 3, null, PttSession("duplicate", "Parent", 8)) {})
+            s.setMultiRx(superToken, admin, FAMILY_TENANT, family.deviceId, false)
+            assertEquals(0, rxChannel!!.peerCount())
+            assertEquals(1, one!!.peerCount())
             val extra = s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false)
             s.activate(extra.code, "Child", "", child.token)
             assertEquals(setOf(FAMILY_TENANT, friends.id), s.list(child.token).map { it.tenant.id }.toSet())

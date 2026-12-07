@@ -54,3 +54,10 @@ without being printed. The output must be validated on a staging server before u
 An existing device's administrative PIN is independent of the local parent gate. Changing
 the environment PIN after first initialization does not reset the stored verifier; a recovery
 procedure must be finalized before production. Disconnect alone is a kick, not access revocation.
+
+## Multi-RX entitlement
+Each membership has an explicit mayMultiRx permission, default false. An authorized administrator
+can grant or withdraw it. Additional WebSockets send X-PTT-Receive-Only: 1; the relay refuses
+floor requests from them and allows at most one primary TX-capable socket per device across all
+tenants. Revocation of the permission closes only its RX-only sockets. Client integration remains
+required before deployment.

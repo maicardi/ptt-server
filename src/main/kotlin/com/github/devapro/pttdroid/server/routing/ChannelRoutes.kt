@@ -163,6 +163,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         onRevoked = { coroutineContext[Job]?.cancel() },
         protocolVersion = negotiatedVersion,
         ignoreSameName = call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
+        receiveOnly = config.multiTenantEnabled && call.request.headers["X-PTT-Receive-Only"] == "1",
     )
 
     // One writer coroutine per session. Nothing else ever touches this socket's outgoing

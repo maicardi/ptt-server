@@ -79,7 +79,11 @@ class PttChannel(val id: Int) {
     }
 
     suspend fun requestFloor(sessionId: String): FloorRequestResult = mutex.withLock {
-        if (!sessions.containsKey(sessionId)) return@withLock FloorRequestResult.BUSY
+        val requester = sessions[sessionId] ?: return@withLock FloorRequestResult.BUSY
+        if (requester.receiveOnly) {
+            requester.send(ProtocolError("receive_only", "This connection is receive-only"))
+            return@withLock FloorRequestResult.BUSY
+        }
         val holder = floorHolderId
         when (holder) {
             null -> {
