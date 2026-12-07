@@ -15,6 +15,7 @@ import kotlinx.serialization.SerializationException
 
 private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable private data class PinRequest(val pin: String)
+@Serializable private data class PinStatus(val configured: Boolean)
 @Serializable private data class CreateTenantRequest(val name: String)
 @Serializable private data class ConfigureTenantRequest(val name: String, val maxDevices: Int, val memberInvites: Boolean, val suspended: Boolean)
 @Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
@@ -54,6 +55,8 @@ internal fun Route.tenantRoutes(config: ServerConfig) {
                 call.respond(store.activate(req.code, req.name, req.pin, call.token().takeIf { it.isNotBlank() }))
             }
         }
+        get("/admin/pin") { call.checked { call.respond(PinStatus(store.pinStatus(call.token()))) } }
+        post("/admin/pin") { call.checked { store.enrollPin(call.token(), call.body<PinRequest>().pin); call.respond(HttpStatusCode.NoContent) } }
         post("/admin/session") { call.checked { call.respond(store.elevate(call.token(), call.body<PinRequest>().pin)) } }
         delete("/admin/session") { call.checked { store.endElevation(call.token(), call.adminSession()); call.respond(HttpStatusCode.NoContent) } }
         get("/tenants") { call.checked { call.respond(store.list(call.token())) } }

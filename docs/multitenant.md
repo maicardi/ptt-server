@@ -10,8 +10,7 @@ credential may appear in URLs, access logs or public health responses.
 - The bootstrap super administrator requires a NEW independently generated 32-byte hex token
   (PTT_SUPER_ADMIN_TOKEN) and six-digit PTT_ADMIN_PASSWORD. Do not reuse the old relay token.
 - Device and invite tokens are 256-bit random URL-safe strings, persisted only as SHA-256 hashes.
-- Activation consumes one invite atomically; expires after 24h. New devices enroll a six-digit
-  server-side administration PIN (separate from the local four-digit adult-mode PIN).
+- Activation consumes one invite atomically; expires after 24h. New devices activate with name and invite only. An authorized administrator or delegated inviter can enroll a six-digit server-side PIN later via POST /api/v3/admin/pin; GET returns configured status. Existing PIN verifiers are preserved; enrollment cannot overwrite an existing PIN. Legacy clients may still supply a PIN at activation.
 - An existing device can redeem a second invitation with its own X-PTT-Token, retaining its identity.
 - Elevated administration requires the device token AND a short-lived X-PTT-Admin-Session.
   POST /api/v3/admin/session with {"pin":"......"} obtains one, DELETE ends it.

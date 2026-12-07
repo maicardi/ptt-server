@@ -79,6 +79,30 @@ class TenantStoreTest {
             assertFalse(raw.contains(child.token)); assertFalse(raw.contains(familyInvite.code))
         } finally { root.toFile().deleteRecursively() }
     }
+    @Test fun activationWithoutPinAndDeferredEnrollment() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("tenants-deferred-pin")
+        try {
+            val cfg = config(root)
+            val s = TenantStore(cfg)
+            val admin = s.elevate(superToken, pin).token
+            val group = s.create(superToken, admin, "Friends")
+            val member = s.activate(s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false).code, "Member", "", null)
+            assertEquals(20, s.catalog(member.token, FAMILY_TENANT).channels.size)
+            assertFailsWith<TenantDenied> { s.enrollPin(member.token, pin) }
+            assertFailsWith<TenantDenied> { s.elevate(member.token, pin) }
+            val device = s.activate(s.issue(superToken, admin, group.id, TenantRole.ADMIN, false).code, "Admin", "", null)
+            assertFalse(s.pinStatus(device.token))
+            assertFailsWith<TenantDenied> { s.elevate(device.token, pin) }
+            s.enrollPin(device.token, pin)
+            assertTrue(s.pinStatus(device.token))
+            assertFailsWith<TenantConflict> { s.enrollPin(device.token, "987654") }
+            val restarted = TenantStore(cfg)
+            assertTrue(restarted.pinStatus(device.token))
+            val session = restarted.elevate(device.token, pin).token
+            assertNotNull(restarted.issue(device.token, session, group.id, TenantRole.MEMBER, false))
+            assertFailsWith<TenantDenied> { restarted.enrollPin(superToken, pin) }
+        } finally { root.toFile().deleteRecursively() }
+    }
     @Test fun limits_and_atomic_redemption() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants-limits")
         try {

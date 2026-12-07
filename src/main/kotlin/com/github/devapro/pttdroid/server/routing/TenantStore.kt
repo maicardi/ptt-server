@@ -102,7 +102,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(derive(pin, salt))
     }
     private fun verify(pin: String, value: String): Boolean {
-        if (!validPin(pin)) return false
+        if (!validPin(pin) || value.isEmpty()) return false
         val (salt, expected) = value.split(':', limit = 2)
         return MessageDigest.isEqual(derive(pin, Base64.getDecoder().decode(salt)), Base64.getDecoder().decode(expected))
     }
@@ -158,6 +158,27 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
             if (a == "super") TenantAccess(t, TenantRole.ADMIN, true, true)
             else data.devices.first { it.id == a }.memberships.firstOrNull { it.tenantId == t.id }?.let { TenantAccess(t, it.role, t.id != FAMILY_TENANT && (it.role == TenantRole.ADMIN || (t.memberInvites && it.mayInvite)), it.mayMultiRx) }
         }
+    }
+    private fun canAdminister(device: DeviceRecord): Boolean = device.memberships.any { m ->
+        val t = data.tenants.firstOrNull { it.id == m.tenantId }
+        t != null && !t.suspended && (m.role == TenantRole.ADMIN ||
+            (t.id != FAMILY_TENANT && t.memberInvites && m.mayInvite))
+    }
+    suspend fun pinStatus(token: String): Boolean = lock.withLock {
+        val a = actor(token)
+        if (a == "super") return@withLock true
+        val d = data.devices.first { it.id == a }
+        if (!canAdminister(d)) throw TenantDenied()
+        d.pinVerifier.isNotEmpty()
+    }
+    suspend fun enrollPin(token: String, pin: String) = lock.withLock {
+        val a = actor(token)
+        if (a == "super") throw TenantDenied()
+        val d = data.devices.first { it.id == a }
+        if (!canAdminister(d)) throw TenantDenied()
+        if (d.pinVerifier.isNotEmpty()) throw TenantConflict()
+        val next = d.copy(pinVerifier = verifier(pin))
+        mutate(data.copy(devices = data.devices.map { if (it.id == a) next else it }), a, d.memberships.first().tenantId, "admin_pin_enroll")
     }
     suspend fun elevate(token: String, pin: String): AdminSession = lock.withLock {
         val a = actor(token)
@@ -267,7 +288,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         if (existing?.memberships?.any { it.tenantId == t.id } == true) throw TenantConflict()
         if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
         val issued = existingToken ?: secret()
-        val d = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(issued), verifier(pin), emptyList())
+        val d = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(issued), if (pin.isEmpty()) "" else verifier(pin), emptyList())
         val next = d.copy(memberships = d.memberships + Membership(t.id, i.role, i.mayInvite))
         mutate(data.copy(devices = data.devices.filterNot { it.id == d.id } + next, invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
         ActivatedDevice(d.id, issued)
