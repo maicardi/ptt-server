@@ -245,3 +245,6 @@ Legacy downlink is unchanged. The relay does not decode or transcode.
 
 ### Codec diagnostics
 Welcome and Peers include optional `nextEncoding` for the next floor grant; Floor encoding is authoritative during a burst. TX START / TX END logs record negotiated encoding, accepted payload bytes and packets, wall duration and nominal audio duration (40 ms per Opus packet), and average payload kbps. No audio or credentials are logged.
+
+### Presence and same-name receive filtering
+Welcome and Peers optionally include `listeners`, unique display names on the admitted channel. Authenticated GET /api/channels/presence returns occupied enabled channels; protected channels expose occupancy but no names outside membership. The optional X-PTT-Ignore-Same-Name: 1 handshake header skips audio delivery to that recipient when the sender's trimmed name matches case-insensitively. Floor state is unchanged.

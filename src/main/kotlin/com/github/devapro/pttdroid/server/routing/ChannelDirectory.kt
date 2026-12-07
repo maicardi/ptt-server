@@ -18,6 +18,8 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 @Serializable data class ChannelInfo(val id: Int, val name: String = "", val enabled: Boolean = true, @kotlinx.serialization.SerialName("protected") val requiresPin: Boolean = false)
+@Serializable data class ChannelPresence(val id: Int, val listeners: List<String> = emptyList())
+@Serializable data class PresenceCatalog(val channels: List<ChannelPresence>)
 @Serializable data class ChannelCatalog(val revision: Long, val channels: List<ChannelInfo>)
 // null keeps the verifier, empty string removes it, four digits replace it.
 @Serializable data class ChannelEdit(val id: Int, val name: String, val enabled: Boolean, val pin: String? = null)
@@ -49,6 +51,12 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         entry(id).let { ChannelInfo(id, it.name, it.enabled, it.verifier.isNotEmpty()) }
     })
     suspend fun catalog() = lock.withLock { catalogLocked() }
+    suspend fun presence(): PresenceCatalog = lock.withLock {
+        PresenceCatalog(registry.presence().filter { (id, _) -> entry(id).enabled }.map { (id, names) ->
+            // Protected channels disclose occupancy, not identities, until admission.
+            ChannelPresence(id, if (entry(id).verifier.isEmpty()) names else emptyList())
+        }.sortedBy { it.id })
+    }
     private fun validPin(pin: String) = pin.length == 4 && pin.all { it in '0'..'9' }
     private fun derive(pin: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(pin.toCharArray(), salt, 120_000, 256)

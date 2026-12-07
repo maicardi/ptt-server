@@ -55,6 +55,13 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
         }
         call.respond(directory.catalog())
     }
+    get("/api/channels/presence") {
+        call.response.header("Cache-Control", "no-store")
+        if (!config.requiresAuth || !secretEquals(call.request.headers[TOKEN_HEADER].orEmpty(), config.accessToken)) {
+            call.respond(HttpStatusCode.Unauthorized); return@get
+        }
+        call.respond(directory.presence())
+    }
     get("/api/channels/admin") {
         call.response.header("Cache-Control", "no-store")
         if (!config.requiresAuth || !secretEquals(call.request.headers[TOKEN_HEADER].orEmpty(), config.accessToken) ||
@@ -134,6 +141,7 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
             queueCapacity = config.outboundQueueSize,
             onRevoked = { coroutineContext[Job]?.cancel() },
             protocolVersion = negotiatedVersion,
+            ignoreSameName = call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
         )
 
         // One writer coroutine per session. Nothing else ever touches this socket's outgoing

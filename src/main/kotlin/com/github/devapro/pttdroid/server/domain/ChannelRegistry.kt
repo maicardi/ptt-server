@@ -49,5 +49,9 @@ class ChannelRegistry {
     suspend fun snapshot(): Map<Int, Int> = mutex.withLock { channels.toMap() }
         .mapValues { (_, channel) -> channel.peerCount() }
 
+    suspend fun presence(): Map<Int, List<String>> = mutex.withLock {
+        channels.mapValues { (_, channel) -> channel.listeners() }.filterValues { it.isNotEmpty() }
+    }
+
     suspend fun channelCount(): Int = mutex.withLock { channels.size }
 }

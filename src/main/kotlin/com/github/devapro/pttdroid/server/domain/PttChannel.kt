@@ -74,7 +74,7 @@ class PttChannel(val id: Int) {
             floorHolderId = null
             broadcastFloorLocked()
         }
-        broadcastLocked(Peers(sessions.size, nextEncoding()))
+        broadcastLocked(Peers(sessions.size, nextEncoding(), listenersLocked()))
         sessions.size
     }
 
@@ -161,6 +161,7 @@ class PttChannel(val id: Int) {
         val tagged = header + payload
         for ((peerId, peer) in sessions) {
             if (peerId == sessionId) continue
+            if (peer.ignoreSameName && peer.name.trim().equals(sessions[sessionId]?.name?.trim(), ignoreCase = true)) continue
             if (peer.protocolVersion == 2) peer.offer(Frame.Binary(frame.fin, tagged))
             else if (!opus) peer.offer(Frame.Binary(frame.fin, payload))
             // A legacy peer joining mid-Opus burst sees a busy floor, but receives
@@ -177,6 +178,9 @@ class PttChannel(val id: Int) {
         previous.forEach { it.revoke() }
     }
 
+    private fun listenersLocked() = sessions.values.map { it.name }.distinctBy { it.trim().lowercase() }.sortedBy { it.lowercase() }
+    suspend fun listeners(): List<String> = mutex.withLock { listenersLocked() }
+
     suspend fun peerCount(): Int = mutex.withLock { sessions.size }
 
     suspend fun isEmpty(): Boolean = mutex.withLock { sessions.isEmpty() }
@@ -188,7 +192,7 @@ class PttChannel(val id: Int) {
     private fun admitLocked(session: PttSession) {
         sessions[session.id] = session
         // Enqueue welcome and the current floor atomically before any audio can be relayed.
-        session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion, nextEncoding = nextEncoding()))
+        session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion, nextEncoding = nextEncoding(), listeners = listenersLocked()))
         if (floorHolderId != null) session.send(floorMessageFor(session.id))
         broadcastLocked(Peers(sessions.size, nextEncoding()), exceptId = session.id)
     }

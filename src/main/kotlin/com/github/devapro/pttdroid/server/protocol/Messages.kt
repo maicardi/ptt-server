@@ -55,6 +55,7 @@ data class Welcome(
     val audio: AudioParams = AudioParams(),
     val protocolVersion: Int = 1,
     val nextEncoding: String? = null,
+    val listeners: List<String>? = null,
 ) : ServerMessage
 
 /**
@@ -73,7 +74,7 @@ data class Floor(
 
 @Serializable
 @SerialName("peers")
-data class Peers(val count: Int, val nextEncoding: String? = null) : ServerMessage
+data class Peers(val count: Int, val nextEncoding: String? = null, val listeners: List<String>? = null) : ServerMessage
 
 @Serializable
 @SerialName("error")

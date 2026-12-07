@@ -21,6 +21,7 @@ class PttSession(
     val name: String,
     queueCapacity: Int,
     val protocolVersion: Int = 1,
+    val ignoreSameName: Boolean = false,
     private val onRevoked: () -> Unit = {},
 ) {
     private val outbound = Channel<Frame>(
