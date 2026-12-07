@@ -60,7 +60,16 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
         if (!config.requiresAuth || !secretEquals(call.request.headers[TOKEN_HEADER].orEmpty(), config.accessToken)) {
             call.respond(HttpStatusCode.Unauthorized); return@get
         }
-        call.respond(directory.presence())
+        // PINs travel in headers, never in URLs or logs. Bound the number and format.
+        val supplied = call.request.headers["X-PTT-Presence-Pins"].orEmpty()
+        if (supplied.length > 800) { call.respond(HttpStatusCode.BadRequest); return@get }
+        val pins = supplied.split(',').mapNotNull { item ->
+            val parts = item.split(':', limit = 2)
+            val id = parts.firstOrNull()?.toIntOrNull()
+            val pin = parts.getOrNull(1)
+            if (id != null && id in config.channelRange && pin != null && pin.length == 4 && pin.all { it in '0'..'9' }) id to pin else null
+        }.toMap()
+        call.respond(directory.presence(pins))
     }
     get("/api/channels/admin") {
         call.response.header("Cache-Control", "no-store")

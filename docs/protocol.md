@@ -248,3 +248,5 @@ Welcome and Peers include optional `nextEncoding` for the next floor grant; Floo
 
 ### Presence and same-name receive filtering
 Welcome and Peers optionally include `listeners`, unique display names on the admitted channel. Authenticated GET /api/channels/presence returns occupied enabled channels; protected channels expose occupancy but no names outside membership. The optional X-PTT-Ignore-Same-Name: 1 handshake header skips audio delivery to that recipient when the sender's trimmed name matches case-insensitively. Floor state is unchanged.
+
+Presence requests may include `X-PTT-Presence-Pins` with comma-separated channel:PIN pairs over TLS. Valid PINs reveal the corresponding protected channel's listener names, with the same per-channel rate limit as admission. Never put PINs in URLs. Welcome and every Peers update include listener names.

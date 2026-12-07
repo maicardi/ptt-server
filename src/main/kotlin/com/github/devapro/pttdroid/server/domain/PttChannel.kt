@@ -194,7 +194,7 @@ class PttChannel(val id: Int) {
         // Enqueue welcome and the current floor atomically before any audio can be relayed.
         session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion, nextEncoding = nextEncoding(), listeners = listenersLocked()))
         if (floorHolderId != null) session.send(floorMessageFor(session.id))
-        broadcastLocked(Peers(sessions.size, nextEncoding()), exceptId = session.id)
+        broadcastLocked(Peers(sessions.size, nextEncoding(), listenersLocked()), exceptId = session.id)
     }
 
     private fun floorMessageFor(recipientId: String): Floor {

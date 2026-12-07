@@ -51,10 +51,13 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         entry(id).let { ChannelInfo(id, it.name, it.enabled, it.verifier.isNotEmpty()) }
     })
     suspend fun catalog() = lock.withLock { catalogLocked() }
-    suspend fun presence(): PresenceCatalog = lock.withLock {
+    suspend fun presence(channelPins: Map<Int, String> = emptyMap()): PresenceCatalog = lock.withLock {
         PresenceCatalog(registry.presence().filter { (id, _) -> entry(id).enabled }.map { (id, names) ->
-            // Protected channels disclose occupancy, not identities, until admission.
-            ChannelPresence(id, if (entry(id).verifier.isEmpty()) names else emptyList())
+            val verifier = entry(id).verifier
+            val pin = channelPins[id]
+            val now = System.currentTimeMillis()
+            val allowed = verifier.isEmpty() || (pin != null && !blocked(id, now) && matches(pin, verifier).also { valid -> if (valid) failures.remove(id) else fail(id, now) })
+            ChannelPresence(id, if (allowed) names else emptyList())
         }.sortedBy { it.id })
     }
     private fun validPin(pin: String) = pin.length == 4 && pin.all { it in '0'..'9' }
