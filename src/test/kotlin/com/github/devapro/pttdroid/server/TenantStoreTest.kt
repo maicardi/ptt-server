@@ -17,7 +17,7 @@ class TenantStoreTest {
         multiTenantEnabled = true, tenantDataDir = root.toString(), superAdminToken = superToken,
         adminPassword = pin,
     )
-    @Test fun isolation_roles_invites_and_revocation() = runBlocking {
+    @Test fun isolation_roles_invites_and_revocation() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants")
         try {
             val cfg = config(root)
@@ -69,7 +69,7 @@ class TenantStoreTest {
             assertFalse(raw.contains(child.token)); assertFalse(raw.contains(familyInvite.code))
         } finally { root.toFile().deleteRecursively() }
     }
-    @Test fun limits_and_atomic_redemption() = runBlocking {
+    @Test fun limits_and_atomic_redemption() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants-limits")
         try {
             val s = TenantStore(config(root))
@@ -85,7 +85,7 @@ class TenantStoreTest {
             assertFailsWith<TenantConflict> { s.activate(second.code, "Extra", pin, null) }
         } finally { root.toFile().deleteRecursively() }
     }
-    @Test fun pin_rate_limit_and_expiry() = runBlocking {
+    @Test fun pin_rate_limit_and_expiry() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants-pin")
         try {
             var now = 100L

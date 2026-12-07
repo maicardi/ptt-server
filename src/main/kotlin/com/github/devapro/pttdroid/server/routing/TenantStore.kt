@@ -131,6 +131,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     }
     private fun elevation(token: String, session: String): String {
         val id = actor(token)
+        if (session.length != 43) throw TenantDenied()
         val e = elevated[hash(session)] ?: throw TenantDenied()
         if (e.actor != id || e.expiry <= clock()) throw TenantDenied()
         return id
@@ -197,6 +198,10 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         val next = t.copy(name = name.trim(), maxDevices = maxDevices, memberInvites = memberInvites, suspended = suspended)
         mutate(data.copy(tenants = data.tenants.map { if (it.id == id) next else it }), a, id, "tenant_configure")
         if (suspended) revokeLive(id, null)
+        // Turning delegation off also invalidates outstanding delegated invitations.
+        if (!memberInvites && data.invites.any { it.tenantId == id && it.mayInvite }) {
+            persist(data.copy(invites = data.invites.filterNot { it.tenantId == id && it.mayInvite }))
+        }
         next
     }
     suspend fun rename(token: String, session: String, id: String, name: String): TenantInfo = lock.withLock {
@@ -215,6 +220,8 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
             invites = data.invites.filterNot { it.tenantId == id }), a, id, "tenant_delete")
         revokeLive(id, null)
         spaces.remove(id)
+        attempts.keys.retainAll(data.devices.map { it.id }.toSet() + "super")
+        elevated.entries.removeIf { it.value.actor != "super" && data.devices.none { d -> d.id == it.value.actor } }
         Unit
     }
     suspend fun issue(token: String, session: String, id: String, role: TenantRole, mayInvite: Boolean): IssuedInvite = lock.withLock {
@@ -246,7 +253,8 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     }
     suspend fun activate(code: String, name: String, pin: String, existingToken: String?): ActivatedDevice = lock.withLock {
         require(code.length == 43 && name.trim().length in 1..32)
-        val i = data.invites.firstOrNull { it.expiresAt > clock() && secretEquals(it.hash, hash(code)) } ?: throw TenantDenied()
+        val codeHash = hash(code)
+        val i = data.invites.firstOrNull { it.expiresAt > clock() && secretEquals(it.hash, codeHash) } ?: throw TenantDenied()
         val t = tenant(i.tenantId)
         if (t.suspended) throw TenantDenied()
         val existing = existingToken?.let { a -> val id = actor(a); if (id == "super") throw TenantDenied(); data.devices.first { it.id == id } }
@@ -277,6 +285,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         if (a != "super" && (m.role == TenantRole.ADMIN || id == FAMILY_TENANT)) throw TenantDenied()
         mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) else it }.filter { it.memberships.isNotEmpty() }), a, id, "member_revoke")
         elevated.entries.removeIf { it.value.actor == device }
+        if (data.devices.none { it.id == device }) attempts.remove(device)
         revokeLive(id, device)
     }
     private suspend fun revokeLive(id: String, device: String?) = withContext(NonCancellable) {

@@ -181,12 +181,14 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         }
     }
 
+    try {
     var admitted: com.github.devapro.pttdroid.server.domain.PttChannel? = null
     val denied = admit(channelId, call.request.headers["X-PTT-Channel-Pin"], session) { admitted = it }
     if (denied != null) {
         session.closeQueue()
         writer.cancel()
         rejectHandshake(denied, when (denied) {
+            "unauthorized" -> "Access denied"
             "channel_disabled" -> "Channel disabled"
             "channel_pin_rate_limited" -> "Too many PIN attempts; try again in 60 seconds"
             else -> "Channel PIN required or invalid"
@@ -210,8 +212,6 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     )
 
     // Welcome was enqueued atomically at admission under the channel mutex.
-
-    try {
         for (frame in incoming) {
             when (frame) {
                 is Frame.Binary -> handleAudio(session, channel, frame, config)
