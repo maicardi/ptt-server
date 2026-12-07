@@ -2,6 +2,7 @@ package com.github.devapro.pttdroid.server.domain
 
 import com.github.devapro.pttdroid.server.protocol.ErrorCodes
 import com.github.devapro.pttdroid.server.protocol.Floor
+import com.github.devapro.pttdroid.server.protocol.Welcome
 import com.github.devapro.pttdroid.server.protocol.Peers
 import com.github.devapro.pttdroid.server.protocol.ProtocolError
 import io.ktor.websocket.Frame
@@ -22,10 +23,11 @@ class PttChannel(val id: Int) {
     private val mutex = Mutex()
     private val sessions = LinkedHashMap<String, PttSession>()
     private var floorHolderId: String? = null
+    private var floorEncoding = "pcm16le"
+    private var streamId = 0
 
     suspend fun join(session: PttSession): Int = mutex.withLock {
-        sessions[session.id] = session
-        broadcastLocked(Peers(sessions.size), exceptId = session.id)
+        admitLocked(session)
         sessions.size
     }
 
@@ -38,8 +40,7 @@ class PttChannel(val id: Int) {
      */
     suspend fun tryJoin(session: PttSession, capacity: Int): Int? = mutex.withLock {
         if (sessions.size >= capacity) return@withLock null
-        sessions[session.id] = session
-        broadcastLocked(Peers(sessions.size), exceptId = session.id)
+        admitLocked(session)
         sessions.size
     }
 
@@ -62,6 +63,8 @@ class PttChannel(val id: Int) {
         val holder = floorHolderId
         when (holder) {
             null -> {
+                floorEncoding = if (sessions.values.all { it.protocolVersion == 2 }) "opus" else "pcm16le"
+                streamId++
                 floorHolderId = sessionId
                 broadcastFloorLocked()
                 FloorRequestResult.GRANTED
@@ -109,11 +112,31 @@ class PttChannel(val id: Int) {
      * instances is therefore safe and keeps this per-audio-frame path allocation-light (one
      * `Frame.Binary` per peer, no `ByteArray` copies).
      */
-    suspend fun relayAudio(sessionId: String, frame: Frame.Binary): Boolean = mutex.withLock {
+    suspend fun relayAudio(sessionId: String, frame: Frame.Binary, maxBytes: Int = 8192): Boolean = mutex.withLock {
         if (floorHolderId != sessionId) return@withLock false
         val payload = frame.data
+        val opus = floorEncoding == "opus"
+        if (payload.isEmpty() || payload.size > maxBytes ||
+            (opus && payload.size > 1275) || (!opus && payload.size % 2 != 0)) {
+            sessions[sessionId]?.let {
+                if (it.shouldReportError()) it.send(ProtocolError(ErrorCodes.FRAME_TOO_LARGE, "Invalid audio payload for $floorEncoding"))
+            }
+            return@withLock true // handled, not a floor violation
+        }
+        // Every v2 downlink packet identifies its codec and talk burst even if a control
+        // message was evicted from a slow receiver's outbound queue.
+        val header = byteArrayOf(
+            if (opus) 1 else 0,
+            (streamId ushr 24).toByte(), (streamId ushr 16).toByte(),
+            (streamId ushr 8).toByte(), streamId.toByte(),
+        )
+        val tagged = header + payload
         for ((peerId, peer) in sessions) {
-            if (peerId != sessionId) peer.offer(Frame.Binary(frame.fin, payload))
+            if (peerId == sessionId) continue
+            if (peer.protocolVersion == 2) peer.offer(Frame.Binary(frame.fin, tagged))
+            else if (!opus) peer.offer(Frame.Binary(frame.fin, payload))
+            // A legacy peer joining mid-Opus burst sees a busy floor, but receives
+            // no compressed audio. It participates in PCM at the next floor grant.
         }
         true
     }
@@ -133,12 +156,22 @@ class PttChannel(val id: Int) {
 
     // --- helpers; all require [mutex] to be held -----------------------------------------
 
+    private fun admitLocked(session: PttSession) {
+        sessions[session.id] = session
+        // Enqueue welcome and the current floor atomically before any audio can be relayed.
+        session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion))
+        if (floorHolderId != null) session.send(floorMessageFor(session.id))
+        broadcastLocked(Peers(sessions.size), exceptId = session.id)
+    }
+
     private fun floorMessageFor(recipientId: String): Floor {
         val holderId = floorHolderId
         return Floor(
             holderId = holderId,
             holderName = holderId?.let { sessions[it]?.name },
             isSelf = holderId != null && holderId == recipientId,
+            encoding = if (holderId == null) "pcm16le" else floorEncoding,
+            streamId = streamId,
         )
     }
 

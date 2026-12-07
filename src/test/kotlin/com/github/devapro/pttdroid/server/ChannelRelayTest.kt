@@ -99,6 +99,41 @@ class ChannelRelayTest {
     private fun audioPattern(seed: Int, size: Int = 320) = ByteArray(size) { (seed + it).toByte() }
 
     @Test
+    fun `v2 relays odd Opus packets and falls back to PCM for legacy peers`() = testApplication {
+        application { pttModule(config) }
+        val client = pttClient()
+        client.webSocket("/channel/17?v=2") {
+            val alice = this
+            assertEquals(2, alice.expect<Welcome>().protocolVersion)
+            client.webSocket("/channel/17?v=2") {
+                val bob = this
+                assertEquals(2, bob.expect<Welcome>().protocolVersion)
+                alice.send(Frame.Text("""{"type":"talk_request"}"""))
+                val floor = alice.expectFloor { it.isSelf }
+                assertEquals("opus", floor.encoding)
+                val odd = byteArrayOf(1, 2, 3)
+                alice.send(Frame.Binary(true, odd))
+                val tagged = assertNotNull(bob.nextBinaryOrNull())
+                assertEquals(1.toByte(), tagged[0])
+                assertContentEquals(odd, tagged.copyOfRange(5, tagged.size))
+                client.webSocket("/channel/17?v=1") {
+                    val legacy = this
+                    assertEquals(1, legacy.expect<Welcome>().protocolVersion)
+                    alice.send(Frame.Binary(true, odd))
+                    assertNull(legacy.nextBinaryOrNull(250))
+                    alice.send(Frame.Text("""{"type":"talk_release"}"""))
+                    alice.expectFloor { it.holderId == null }
+                    alice.send(Frame.Text("""{"type":"talk_request"}"""))
+                    assertEquals("pcm16le", alice.expectFloor { it.isSelf }.encoding)
+                    val pcm = audio(0x33, 1280)
+                    alice.send(Frame.Binary(true, pcm))
+                    assertContentEquals(pcm, legacy.nextBinaryOrNull())
+                }
+            }
+        }
+    }
+
+    @Test
     fun `welcome arrives first with channel and audio params`() = testApplication {
         application { pttModule(config) }
         pttClient().webSocket("/channel/7?name=Alice&v=1") {

@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Protocol version carried in the `v` query parameter. */
-const val PROTOCOL_VERSION: Int = 1
+const val PROTOCOL_VERSION: Int = 2
 
 /**
  * Audio format for the binary frames on a channel. Fixed for protocol v1 — there is no
@@ -53,6 +53,7 @@ data class Welcome(
     val channel: Int,
     val peers: Int,
     val audio: AudioParams = AudioParams(),
+    val protocolVersion: Int = 1,
 ) : ServerMessage
 
 /**
@@ -65,6 +66,8 @@ data class Floor(
     val holderId: String? = null,
     val holderName: String? = null,
     val isSelf: Boolean = false,
+    val encoding: String = "pcm16le",
+    val streamId: Int = 0,
 ) : ServerMessage
 
 @Serializable

@@ -101,14 +101,17 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
             return@webSocket
         }
 
-        val version = call.request.queryParameters["v"]?.toIntOrNull()
-        if (version != null && version != PROTOCOL_VERSION) {
+        val requestedVersion = call.request.queryParameters["v"]
+        val version = requestedVersion?.toIntOrNull() ?: 1
+        if ((requestedVersion != null && requestedVersion.toIntOrNull() == null) || version !in 1..PROTOCOL_VERSION) {
             rejectHandshake(
                 ErrorCodes.UNSUPPORTED_VERSION,
                 "Server speaks protocol v$PROTOCOL_VERSION, client asked for v$version",
             )
             return@webSocket
         }
+
+        val negotiatedVersion = if (version == 2 || call.request.headers["X-PTT-Protocol"] == "2") 2 else 1
 
         // The old server routed /channel/* and never read the wildcard, so every client on
         // every channel shared one global broadcast group. Parse and validate it properly.
@@ -130,6 +133,7 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
                 ?: DEFAULT_NAME,
             queueCapacity = config.outboundQueueSize,
             onRevoked = { coroutineContext[Job]?.cancel() },
+            protocolVersion = negotiatedVersion,
         )
 
         // One writer coroutine per session. Nothing else ever touches this socket's outgoing
@@ -178,8 +182,7 @@ fun Route.channelRoutes(config: ServerConfig, registry: ChannelRegistry) {
             session.id, session.name, channelId, peers,
         )
 
-        // welcome must precede every other message.
-        session.send(Welcome(clientId = session.id, channel = channelId, peers = peers))
+        // Welcome was enqueued atomically at admission under the channel mutex.
 
         try {
             for (frame in incoming) {
@@ -250,19 +253,7 @@ private suspend fun handleAudio(
     frame: Frame.Binary,
     config: ServerConfig,
 ) {
-    val size = frame.data.size
-    if (size > config.maxAudioFrameBytes || size % 2 != 0) {
-        if (session.shouldReportError()) {
-            session.send(
-                ProtocolError(
-                    ErrorCodes.FRAME_TOO_LARGE,
-                    "Audio frame must be even-length and at most ${config.maxAudioFrameBytes} bytes",
-                ),
-            )
-        }
-        return
-    }
-    if (!channel.relayAudio(session.id, frame)) {
+    if (!channel.relayAudio(session.id, frame, config.maxAudioFrameBytes)) {
         // Not the floor holder — drop, and tell them at most once a second.
         if (session.shouldReportError()) {
             session.send(

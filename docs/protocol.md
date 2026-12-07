@@ -228,3 +228,17 @@ recorded as "planned": channel isolation is enforced (not just parsed), floor co
 server-side, and both are covered by
 [`ChannelRelayTest.kt`](../src/test/kotlin/com/github/devapro/pttdroid/server/ChannelRelayTest.kt)
 (47 tests, all passing).
+
+
+## Protocol v2 (Walkie Talkie)
+Legacy clients remain protocol v1. A v2 client may request `v=2` or send
+`X-PTT-Protocol: 2` with the legacy URL for transparent fallback on older relays.
+The welcome message acknowledges `protocolVersion: 2`; absent means v1.
+At each floor grant, all connected peers must support v2 to select Opus, otherwise
+PCM16LE is selected. Floor messages include `encoding` and `streamId`. The selection
+is immutable until release. A v1 listener arriving during an Opus burst receives
+no audio until the next floor grant; it never receives compressed bytes.
+Uplink: one raw packet per 40 ms (Opus 16 kHz mono VOIP VBR 24 kbps, DTX off,
+maximum 1275 bytes; PCM unchanged). Downlink to v2: byte 0 = codec (0 PCM,
+1 Opus), bytes 1–4 = big-endian stream ID, remainder = payload.
+Legacy downlink is unchanged. The relay does not decode or transcode.
