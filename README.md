@@ -1,5 +1,7 @@
 # ptt-server
 
+This independent Walkie Talkie server fork uses `main` as its canonical development branch. Based on [ptt-server by devapro](https://github.com/devapro/ptt-server); paired with [Walkie Talkie client](https://github.com/maicardi/ptt-client-android).
+
 The WebSocket audio relay behind [PTTdroid](https://github.com/devapro/ptt-client-android). Kotlin
 + Ktor, one JAR, no database, no state to back up.
 
