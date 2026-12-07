@@ -39,3 +39,18 @@ Do not enable until client activation, secure storage, UI, cross-tenant RX, migr
 revocation and abuse/integration tests are complete. Existing shared-token holders cannot
 self-enroll into family; issue a separate approved invitation for each device.
 The current production branch and backup branches remain unchanged.
+
+## Offline migration preflight
+Run on an offline copy, not the live volume:
+
+```bash
+python3 scripts/plan-tenant-migration.py channels-backup.json
+```
+If IDs above 20 are reported, explicitly map them to unused IDs 1..20 or omit them from
+the new copy using --map OLD:NEW or --discard OLD. Never overwrite the original.
+Use --output NEW-FILE only after all IDs are resolved. PIN verifier fields are preserved
+without being printed. The output must be validated on a staging server before use.
+
+An existing device's administrative PIN is independent of the local parent gate. Changing
+the environment PIN after first initialization does not reset the stored verifier; a recovery
+procedure must be finalized before production. Disconnect alone is a kick, not access revocation.

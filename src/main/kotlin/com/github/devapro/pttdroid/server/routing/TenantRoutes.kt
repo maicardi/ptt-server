@@ -19,6 +19,7 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable private data class ConfigureTenantRequest(val name: String, val maxDevices: Int, val memberInvites: Boolean, val suspended: Boolean)
 @Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
+@Serializable private data class MemberInviteRequest(val allowed: Boolean)
 @Serializable private data class RoleRequest(val role: TenantRole, val mayInvite: Boolean = false)
 @Serializable private data class ApiHealth(val status: String = "ok", val protocolVersion: Int = PROTOCOL_VERSION, val tenantApiVersion: Int = 1)
 
@@ -108,6 +109,18 @@ internal fun Route.tenantRoutes(config: ServerConfig) {
                 }
             }
             get("/devices") { call.checked { call.respond(store.devices(call.token(), call.adminSession(), call.id())) } }
+            put("/devices/{deviceId}/invite-permission") {
+                call.checked {
+                    store.setMemberInvite(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty(), call.body<MemberInviteRequest>().allowed)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
+            post("/devices/{deviceId}/disconnect") {
+                call.checked {
+                    store.disconnect(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty())
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
             delete("/devices/{deviceId}") {
                 call.checked {
                     store.revoke(call.token(), call.adminSession(), call.id(), call.parameters["deviceId"].orEmpty())

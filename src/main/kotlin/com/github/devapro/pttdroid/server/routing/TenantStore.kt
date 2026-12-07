@@ -32,7 +32,7 @@ private const val ADMIN_MS = 900_000L
 @Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>)
 @Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean)
 @Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean)
-@Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean)
+@Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean, val issuedBy: String = "super")
 @Serializable internal data class InviteInfo(val id: String, val expiresAt: Long)
 @Serializable internal data class IssuedInvite(val id: String, val code: String, val expiresAt: Long)
 @Serializable internal data class ActivatedDevice(val deviceId: String, val token: String)
@@ -237,7 +237,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         val valid = data.invites.filter { it.expiresAt > now }
         if (valid.count { it.tenantId == id } >= 100) throw TenantConflict()
         val code = secret()
-        val i = InviteRecord(UUID.randomUUID().toString(), id, hash(code), now + INVITE_MS, role, mayInvite)
+        val i = InviteRecord(UUID.randomUUID().toString(), id, hash(code), now + INVITE_MS, role, mayInvite, a)
         mutate(data.copy(invites = valid + i), a, id, "invite_create")
         IssuedInvite(i.id, code, i.expiresAt)
     }
@@ -257,6 +257,12 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         val i = data.invites.firstOrNull { it.expiresAt > clock() && secretEquals(it.hash, codeHash) } ?: throw TenantDenied()
         val t = tenant(i.tenantId)
         if (t.suspended) throw TenantDenied()
+        if (i.issuedBy != "super") {
+            val issuer = membership(i.issuedBy, t.id)
+            if (t.id == FAMILY_TENANT || i.role != TenantRole.MEMBER ||
+                (issuer.role != TenantRole.ADMIN && !(t.memberInvites && issuer.mayInvite)) ||
+                (i.mayInvite && (issuer.role != TenantRole.ADMIN || !t.memberInvites))) throw TenantDenied()
+        }
         val existing = existingToken?.let { a -> val id = actor(a); if (id == "super") throw TenantDenied(); data.devices.first { it.id == id } }
         if (existing?.memberships?.any { it.tenantId == t.id } == true) throw TenantConflict()
         if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
@@ -278,12 +284,30 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         mutate(data.copy(devices = data.devices.map { if (it.id == d.id) it.copy(memberships = it.memberships.map { m -> if (m.tenantId == id) m.copy(role = role, mayInvite = mayInvite) else m }) else it }), a, id, "role_change")
         elevated.entries.removeIf { it.value.actor == device }
     }
+    suspend fun setMemberInvite(token: String, session: String, id: String, device: String, allowed: Boolean) = lock.withLock {
+        val a = admin(token, session, id)
+        val t = tenant(id)
+        require(id != FAMILY_TENANT && (!allowed || t.memberInvites))
+        val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
+        val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+        if (m.role != TenantRole.MEMBER) throw TenantDenied()
+        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.map { row -> if (row.tenantId == id) row.copy(mayInvite = allowed) else row }) else it },
+            invites = if (allowed) data.invites else data.invites.filterNot { it.tenantId == id && it.issuedBy == device }), a, id, "member_invite_permission")
+        elevated.entries.removeIf { it.value.actor == device }
+    }
+    suspend fun disconnect(token: String, session: String, id: String, device: String) = lock.withLock {
+        val a = admin(token, session, id)
+        val m = data.devices.firstOrNull { it.id == device }?.memberships?.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+        if (a != "super" && m.role == TenantRole.ADMIN) throw TenantDenied()
+        mutate(data, a, id, "member_disconnect")
+        revokeLive(id, device)
+    }
     suspend fun revoke(token: String, session: String, id: String, device: String) = lock.withLock {
         val a = admin(token, session, id)
         val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
         val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
         if (a != "super" && (m.role == TenantRole.ADMIN || id == FAMILY_TENANT)) throw TenantDenied()
-        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) else it }.filter { it.memberships.isNotEmpty() }), a, id, "member_revoke")
+        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) else it }.filter { it.memberships.isNotEmpty() }, invites = data.invites.filterNot { it.tenantId == id && it.issuedBy == device }), a, id, "member_revoke")
         elevated.entries.removeIf { it.value.actor == device }
         if (data.devices.none { it.id == device }) attempts.remove(device)
         revokeLive(id, device)

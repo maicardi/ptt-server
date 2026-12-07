@@ -28,6 +28,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Test offline migration preflight
+        run: python3 scripts/test-tenant-migration.py
+
       - name: Build & test
         run: ./gradlew build
 
