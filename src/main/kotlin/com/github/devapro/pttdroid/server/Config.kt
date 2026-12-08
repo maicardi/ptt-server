@@ -25,6 +25,11 @@ data class ServerConfig(
     val multiTenantEnabled: Boolean = false,
     val tenantDataDir: String = "",
     val superAdminToken: String = "",
+    val archiveEnabled: Boolean = false,
+    val archiveUsersInformed: Boolean = false,
+    val archiveDataDir: String = "/app/archive",
+    val archiveMaxBytes: Long = 50_000_000_000L,
+    val archiveMinFreeBytes: Long = 2_000_000_000L,
 ) {
     val channelRange: IntRange get() = 1..maxChannel
 
@@ -76,6 +81,11 @@ data class ServerConfig(
             multiTenantEnabled = env("PTT_MULTITENANT_ENABLED").toBooleanOr(false),
             tenantDataDir = env("PTT_TENANT_DATA_DIR") ?: "tenants",
             superAdminToken = env("PTT_SUPER_ADMIN_TOKEN").orEmpty(),
+            archiveEnabled = env("PTT_ARCHIVE_ENABLED").toBooleanOr(false),
+            archiveUsersInformed = env("PTT_ARCHIVE_USERS_INFORMED").toBooleanOr(false),
+            archiveDataDir = env("PTT_ARCHIVE_DATA_DIR") ?: "/app/archive",
+            archiveMaxBytes = (env("PTT_ARCHIVE_MAX_SIZE_GB")?.toLongOrNull()?.takeIf { it in 1..10000 } ?: 50L) * 1_000_000_000L,
+            archiveMinFreeBytes = (env("PTT_ARCHIVE_MIN_FREE_GB")?.toLongOrNull()?.takeIf { it in 1..10000 } ?: 2L) * 1_000_000_000L,
         )
 
         private fun String?.toIntOr(default: Int, allowed: IntRange): Int {

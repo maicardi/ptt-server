@@ -34,7 +34,7 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
     private val lock = Mutex()
     private val json = Json { encodeDefaults = true }
     private val path = config.channelFile.takeIf { it.isNotBlank() }?.let { Path.of(it).toAbsolutePath() }
-    private var data = if (path != null && Files.exists(path)) json.decodeFromString<StoredDirectory>(Files.readString(path)) else StoredDirectory()
+    @Volatile private var data = if (path != null && Files.exists(path)) json.decodeFromString<StoredDirectory>(Files.readString(path)) else StoredDirectory()
     private val failures = mutableMapOf<Int, Pair<Int, Long>>()
     private val random = SecureRandom()
 
@@ -46,6 +46,7 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         }
     }
 
+    internal fun archiveName(id: Int): String = entry(id).name
     private fun entry(id: Int) = data.channels.firstOrNull { it.id == id } ?: StoredChannel(id)
     private fun catalogLocked() = ChannelCatalog(data.revision, config.channelRange.map { id ->
         entry(id).let { ChannelInfo(id, it.name, it.enabled, it.verifier.isNotEmpty()) }

@@ -1,0 +1,264 @@
+package com.github.devapro.pttdroid.server.archive
+
+import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.routing.TenantStore
+import io.ktor.http.*
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.http.content.LocalFileContent
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+private const val TRUST = "ptt_archive_trust"
+private const val SESSION = "ptt_archive_session"
+private const val IDLE = 3_600_000L
+private const val TRUST_AGE = 34_560_000
+private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+@Serializable private data class Login(val token: String? = null, val pin: String, val name: String = "")
+@Serializable private data class Status(val trusted: Boolean, val authenticated: Boolean)
+@Serializable private data class Ids(val ids: List<String>)
+@Serializable private data class Rename(val name: String)
+@Serializable private data class Count(val count: Int)
+@Serializable private data class BrowserList(val current: String, val browsers: List<ArchiveBrowser>)
+
+private class ArchiveAuth(private val config: ServerConfig, private val db: ArchiveDatabase) {
+    private val random=SecureRandom()
+    private data class Session(val browser: String, val trustHash: String, var last: Long)
+    private val sessions=LinkedHashMap<String,Session>()
+    private fun secret() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+    private fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun trustHash(s: String) = hash(config.superAdminToken + ":" + s)
+    private fun valid(s: String?) = s != null && s.matches(Regex("[A-Za-z0-9_-]{43}"))
+    @Synchronized fun trusted(s: String?): ArchiveBrowser? = if(valid(s)) db.browser(trustHash(s!!)) else null
+
+    @Synchronized fun session(trust: String?, token: String?, touch: Boolean): ArchiveBrowser? {
+        if(!valid(trust) || !valid(token)) return null
+        val now=System.currentTimeMillis()
+        sessions.entries.removeIf { now-it.value.last>=IDLE }
+        val s=sessions[hash(token!!)] ?: return null
+        if(s.trustHash!=trustHash(trust!!)) return null
+        val b=db.browser(s.trustHash) ?: return null
+        if(b.id!=s.browser) return null
+        if(touch) s.last=now
+        return b
+    }
+    @Synchronized fun open(existingTrust: String?, name: String, allowNew: Boolean): Pair<String,String>? {
+        val existing=trusted(existingTrust)
+        if(existing==null && !allowNew) return null
+        val now=System.currentTimeMillis()
+        val trust=if(existing!=null) existingTrust!! else secret()
+        val key=trustHash(trust)
+        val browser=existing ?: ArchiveBrowser(UUID.randomUUID().toString(),name.trim().take(64).ifBlank { "Browser" },now,now)
+        if(existing==null && !db.addBrowser(browser,key)) return null
+        db.touch(browser.id,now)
+        sessions.entries.removeIf { it.value.browser==browser.id || now-it.value.last>=IDLE }
+        val token=secret()
+        sessions[hash(token)]=Session(browser.id,key,now)
+        db.audit(browser.id,"login")
+        return trust to token
+    }
+    @Synchronized fun logout(token: String?) {
+        if(valid(token)) sessions.remove(hash(token!!))?.let { db.audit(it.browser,"logout") }
+    }
+    @Synchronized fun revoke(id: String) {
+        db.revoke(id)
+        sessions.entries.removeIf { it.value.browser==id }
+    }
+}
+
+private fun ApplicationCall.protect() {
+    response.header(HttpHeaders.CacheControl,"no-store")
+    response.header("X-Content-Type-Options","nosniff")
+    response.header("Referrer-Policy","no-referrer")
+    response.header("X-Frame-Options","DENY")
+    response.header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+}
+private fun ApplicationCall.cookie(name: String, value: String, age: Int? = null) {
+    response.cookies.append(Cookie(name,value,encoding=CookieEncoding.RAW,maxAge=age,path="/archive",secure=true,httpOnly=true,extensions=mapOf("SameSite" to "Strict")))
+}
+private fun ApplicationCall.mutationAllowed() = request.headers["X-PTT-Archive-Request"]=="1"
+private suspend inline fun <reified T> ApplicationCall.body(): T {
+    val length=request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+    require(length!=null && length in 1..16384)
+    val raw=receiveText()
+    require(raw.length<=16384)
+    return json.decodeFromString<T>(raw)
+}
+private fun ApplicationCall.filters() = request.queryParameters.entries().associate { it.key to it.value.firstOrNull().orEmpty() }
+private fun uuid(s: String) = runCatching { UUID.fromString(s).toString()==s }.getOrDefault(false)
+private val dateFormat=DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
+private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9_-]"),"_").take(40).ifBlank { "_" }
+private fun filename(r: ArchiveRecord) = dateFormat.format(Instant.ofEpochMilli(r.startedAt))+"Z_"+safe(r.tenantName)+"_CH"+r.channelId+"_"+safe(r.channelName)+"_"+safe(r.senderName)+"_"+r.id+(if(r.codec=="opus") ".opus" else ".wav")
+private fun playable(r: ArchiveRecord?) = r!=null && r.status !in listOf("writing","deleting") && r.durationMs>0
+private fun csvCell(value: Any?): String {
+    val s=value?.toString().orEmpty()
+    val guarded=if(s.trimStart().firstOrNull() in listOf('=','+','-','@','\t','\r','\n')) "'"+s else s
+    return "\""+guarded.replace("\"","\"\"")+"\""
+}
+
+internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService) {
+    val auth=ArchiveAuth(config,service.db)
+    suspend fun ApplicationCall.principal(touch: Boolean=false): ArchiveBrowser? {
+        protect()
+        val b=withContext(Dispatchers.IO) { auth.session(request.cookies[TRUST],request.cookies[SESSION],touch) }
+        if(b==null) respond(HttpStatusCode.Unauthorized)
+        return b
+    }
+    suspend fun ApplicationCall.writePrincipal(): ArchiveBrowser? {
+        protect()
+        if(!mutationAllowed()) { respond(HttpStatusCode.Forbidden); return null }
+        return principal(true)
+    }
+    suspend fun ApplicationCall.asset(name: String, type: ContentType) {
+        protect()
+        val data=ArchiveService::class.java.getResourceAsStream("/archive/"+name)?.use { it.readBytes() }
+        if(data==null) respond(HttpStatusCode.NotFound) else respondBytes(data,type)
+    }
+    get("/archive") { call.asset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
+    get("/archive/style.css") { call.asset("style.css",ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
+    get("/archive/app.js") { call.asset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
+
+    route("/archive/api") {
+        get("/status") {
+            call.protect()
+            val status=withContext(Dispatchers.IO) {
+                val trust=call.request.cookies[TRUST]
+                Status(auth.trusted(trust)!=null,auth.session(trust,call.request.cookies[SESSION],false)!=null)
+            }
+            call.respond(status)
+        }
+        post("/login") {
+            call.protect()
+            if(!call.mutationAllowed()) { call.respond(HttpStatusCode.Forbidden); return@post }
+            val req=try { call.body<Login>() } catch(_: Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
+            val trust=call.request.cookies[TRUST]
+            val known=withContext(Dispatchers.IO) { auth.trusted(trust)!=null }
+            if(!store.verifyArchiveLogin(req.token,known,req.pin)) { call.respond(HttpStatusCode.Forbidden); return@post }
+            val pair=withContext(Dispatchers.IO) { auth.open(trust,req.name,!known) }
+            if(pair==null) { call.respond(HttpStatusCode.Conflict); return@post }
+            call.cookie(TRUST,pair.first,TRUST_AGE)
+            call.cookie(SESSION,pair.second)
+            call.respond(HttpStatusCode.NoContent)
+        }
+        post("/logout") {
+            call.protect()
+            if(!call.mutationAllowed()) { call.respond(HttpStatusCode.Forbidden); return@post }
+            withContext(Dispatchers.IO) { auth.logout(call.request.cookies[SESSION]) }
+            call.cookie(SESSION,"",0)
+            call.respond(HttpStatusCode.NoContent)
+        }
+        post("/touch") {
+            call.writePrincipal() ?: return@post
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/records") {
+            call.principal() ?: return@get
+            val f=call.filters()
+            val offset=f["offset"]?.toIntOrNull()?.coerceIn(0,10_000_000) ?: 0
+            call.respond(withContext(Dispatchers.IO) { service.db.search(f,50,offset) })
+        }
+        get("/facets") {
+            call.principal() ?: return@get
+            call.respond(withContext(Dispatchers.IO) { service.db.facets() })
+        }
+        get("/stats") {
+            call.principal() ?: return@get
+            call.respond(withContext(Dispatchers.IO) { service.stats() })
+        }
+        get("/audit") {
+            call.principal() ?: return@get
+            call.respond(withContext(Dispatchers.IO) { service.db.audits() })
+        }
+        get("/browsers") {
+            val b=call.principal() ?: return@get
+            call.respond(withContext(Dispatchers.IO) { BrowserList(b.id,service.db.browsers()) })
+        }
+        put("/browsers/{id}") {
+            val b=call.writePrincipal() ?: return@put
+            val id=call.parameters["id"].orEmpty()
+            val req=try { call.body<Rename>() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@put }
+            if(!uuid(id) || req.name.trim().length !in 1..64) { call.respond(HttpStatusCode.BadRequest); return@put }
+            withContext(Dispatchers.IO) { service.db.renameBrowser(id,req.name.trim()); service.db.audit(b.id,"browser_rename",id) }
+            call.respond(HttpStatusCode.NoContent)
+        }
+        delete("/browsers/{id}") {
+            val b=call.writePrincipal() ?: return@delete
+            val id=call.parameters["id"].orEmpty()
+            if(!uuid(id)) { call.respond(HttpStatusCode.BadRequest); return@delete }
+            withContext(Dispatchers.IO) { auth.revoke(id); service.db.audit(b.id,"browser_revoke",id) }
+            if(id==b.id) { call.cookie(TRUST,"",0); call.cookie(SESSION,"",0) }
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/audio/{id}") {
+            val b=call.principal(true) ?: return@get
+            val id=call.parameters["id"].orEmpty()
+            if(!uuid(id)) { call.respond(HttpStatusCode.NotFound); return@get }
+            val record=withContext(Dispatchers.IO) { service.db.get(id) }
+            if(!playable(record)) { call.respond(HttpStatusCode.NotFound); return@get }
+            val r=record!!
+            val file=service.path(r).toFile()
+            if(!file.isFile) { call.respond(HttpStatusCode.NotFound); return@get }
+            val download=call.request.queryParameters["download"]=="1"
+            withContext(Dispatchers.IO) { service.db.audit(b.id,if(download) "download" else "play",id) }
+            if(download) call.response.header(HttpHeaders.ContentDisposition,ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName,filename(r)).toString())
+            call.respond(LocalFileContent(file,ContentType.parse(if(r.codec=="opus") "audio/ogg" else "audio/wav")))
+        }
+        post("/delete") {
+            val b=call.writePrincipal() ?: return@post
+            val ids=try { call.body<Ids>().ids.distinct() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
+            if(ids.size !in 1..100 || ids.any { !uuid(it) }) { call.respond(HttpStatusCode.BadRequest); return@post }
+            val count=withContext(Dispatchers.IO) {
+                ids.count { id -> service.delete(id).also { if(it) service.db.audit(b.id,"delete",id) } }
+            }
+            call.respond(Count(count))
+        }
+        get("/csv") {
+            val b=call.principal(true) ?: return@get
+            val page=withContext(Dispatchers.IO) { service.db.search(call.filters(),10000,0).also { service.db.audit(b.id,"csv",it.records.size.toString()) } }
+            val csv=buildString {
+                appendLine("id,startedUtc,tenant,channel,channelName,sender,durationMs,codec,status,peers")
+                page.records.forEach { r ->
+                    appendLine(listOf(r.id,Instant.ofEpochMilli(r.startedAt),r.tenantName,r.channelId,r.channelName,r.senderName,r.durationMs,r.codec,r.status,r.peers.joinToString("; ") { it.name }).joinToString(",") { csvCell(it) })
+                }
+            }
+            call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"walkie-talkie-archive.csv\"")
+            call.respondText(csv,ContentType.parse("text/csv; charset=utf-8"))
+        }
+        post("/zip") {
+            val b=call.writePrincipal() ?: return@post
+            val ids=try { call.body<Ids>().ids.distinct() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
+            if(ids.size !in 1..100 || ids.any { !uuid(it) }) { call.respond(HttpStatusCode.BadRequest); return@post }
+            val records=withContext(Dispatchers.IO) { ids.mapNotNull { service.db.get(it) }.filter { playable(it) && Files.isRegularFile(service.path(it)) } }
+            if(records.isEmpty() || records.sumOf { it.sizeBytes }>250_000_000L) { call.respond(HttpStatusCode.BadRequest); return@post }
+            withContext(Dispatchers.IO) { records.forEach { service.db.audit(b.id,"zip_download",it.id) } }
+            call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"walkie-talkie-archive.zip\"")
+            call.respondOutputStream(ContentType.parse("application/zip")) {
+                ZipOutputStream(this).use { zip ->
+                    zip.setLevel(0)
+                    records.forEach { r ->
+                        val file=service.path(r)
+                        if(Files.isRegularFile(file)) {
+                            zip.putNextEntry(ZipEntry(filename(r)))
+                            Files.newInputStream(file).use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

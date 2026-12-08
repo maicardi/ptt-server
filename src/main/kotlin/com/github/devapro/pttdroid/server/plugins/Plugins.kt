@@ -1,6 +1,11 @@
 package com.github.devapro.pttdroid.server.plugins
 
 import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.archive.ArchiveService
+import io.ktor.server.application.ApplicationStopped
+import io.ktor.server.plugins.partialcontent.PartialContent
+import io.ktor.server.routing.get
+import io.ktor.server.response.header
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.routing.channelRoutes
@@ -62,7 +67,21 @@ fun Application.pttModule(
         }
     }
 
+    val archive = if (config.multiTenantEnabled && config.archiveEnabled && config.archiveUsersInformed) {
+        try { ArchiveService(config) } catch (e: Exception) { log.error("Archive initialization failed; radio remains available", e); null }
+    } else null
+    if (config.archiveEnabled && archive == null) log.warn("Archive not active: verify explicit user-information confirmation and persistent storage")
+    if (archive != null) {
+        install(PartialContent)
+        monitor.subscribe(ApplicationStopped) { archive.close() }
+    }
     routing {
-        if (config.multiTenantEnabled) tenantRoutes(config) else channelRoutes(config, registry)
+        if (config.multiTenantEnabled) {
+            get("/archive/recording-status") {
+                call.response.header("Cache-Control", "no-store")
+                call.respondText("{\"recordingEnabled\":" + (archive != null) + "}", ContentType.Application.Json)
+            }
+            tenantRoutes(config, archive)
+        } else channelRoutes(config, registry)
     }
 }

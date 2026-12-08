@@ -1,6 +1,8 @@
 package com.github.devapro.pttdroid.server.routing
 
 import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.archive.ArchiveService
+import com.github.devapro.pttdroid.server.archive.archiveRoutes
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
 import io.ktor.http.HttpStatusCode
@@ -47,8 +49,9 @@ private suspend fun ApplicationCall.checked(block: suspend () -> Unit) {
 }
 
 /** Exclusive route set: legacy shared-token routes are not installed when this mode is enabled. */
-internal fun Route.tenantRoutes(config: ServerConfig) {
-    val store = TenantStore(config)
+internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null) {
+    val store = TenantStore(config, archive = archive)
+    if (archive != null) archiveRoutes(config, store, archive)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {

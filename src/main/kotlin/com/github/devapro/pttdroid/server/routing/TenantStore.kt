@@ -1,6 +1,7 @@
 package com.github.devapro.pttdroid.server.routing
 
 import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.archive.ArchiveService
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
 import com.github.devapro.pttdroid.server.domain.PttChannel
 import com.github.devapro.pttdroid.server.domain.PttSession
@@ -52,7 +53,7 @@ internal class TenantConflict : IllegalStateException()
 /** Single authority lock: membership checks, admission, revocation and durable mutations serialize.
  * No token or invite code is persisted in clear text. Channel state is scoped to an immutable UUID.
  */
-internal class TenantStore(private val config: ServerConfig, private val clock: () -> Long = System::currentTimeMillis) {
+internal class TenantStore(private val config: ServerConfig, private val archive: ArchiveService? = null, private val clock: () -> Long = System::currentTimeMillis) {
     private val lock = Mutex()
     private val random = SecureRandom()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
@@ -66,7 +67,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     private val live = mutableMapOf<String, Live>()
     private val elevated = mutableMapOf<String, Elevated>()
     private val attempts = mutableMapOf<String, Pair<Int, Long>>()
-    private var data: TenantData
+    @Volatile private var data: TenantData
 
     init {
         require(config.tenantDataDir.isNotBlank())
@@ -149,8 +150,12 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
     }
     private fun space(id: String): Space = spaces.getOrPut(id) {
         tenant(id)
-        val r = ChannelRegistry()
-        Space(r, ChannelDirectory(config.copy(maxChannel = TENANT_CHANNELS, adminPassword = "", channelFile = root.resolve("$id-channels.json").toString()), r))
+        lateinit var directory: ChannelDirectory
+        val r = ChannelRegistry { channel, sender, codec, peers ->
+            archive?.begin(id, data.tenants.firstOrNull { it.id == id }?.name.orEmpty(), channel, directory.archiveName(channel), sender, codec, peers)
+        }
+        directory = ChannelDirectory(config.copy(maxChannel = TENANT_CHANNELS, adminPassword = "", channelFile = root.resolve("$id-channels.json").toString()), r)
+        Space(r, directory)
     }
 
     suspend fun list(token: String): List<TenantAccess> = lock.withLock {
@@ -180,6 +185,19 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         if (d.pinVerifier.isNotEmpty()) throw TenantConflict()
         val next = d.copy(pinVerifier = verifier(pin))
         mutate(data.copy(devices = data.devices.map { if (it.id == a) next else it }), a, d.memberships.first().tenantId, "admin_pin_enroll")
+    }
+    // Web login reuses the persisted super-admin verifier but not the radio admin elevation.
+    suspend fun verifyArchiveLogin(token: String?, trusted: Boolean, pin: String): Boolean = lock.withLock {
+        if (!trusted && (token == null || token.length !in 64..128 || !secretEquals(hash(token), superHash))) return@withLock false
+        val now = clock()
+        val prior = attempts["archive-super"]?.takeIf { now - it.second < 60_000 }
+        if ((prior?.first ?: 0) >= 5) return@withLock false
+        if (!verify(pin, data.superPinVerifier)) {
+            attempts["archive-super"] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
+            return@withLock false
+        }
+        attempts.remove("archive-super")
+        true
     }
     suspend fun elevate(token: String, pin: String): AdminSession = lock.withLock {
         val a = actor(token)
@@ -408,6 +426,7 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         if (!session.receiveOnly && live.values.any { it.device == a && !it.session.receiveOnly }) return@withLock "device_already_connected"
         if (live.values.any { it.device == a && it.tenant == id && it.channel == channel }) return@withLock "device_already_connected"
         val s = space(id)
+        session.archiveDeviceId = a
         s.directory.admit(channel, pin) {
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
             if (p != null) live[session.id] = Live(id, a, channel, session)

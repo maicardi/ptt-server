@@ -10,13 +10,14 @@ import kotlinx.coroutines.sync.withLock
  * reaping share one mutex so a join racing the last leave cannot resurrect a channel that is
  * being discarded, or strand a session in a channel nobody else can reach.
  */
-class ChannelRegistry {
+class ChannelRegistry(private val captureFactory: ((Int, PttSession, String, List<PttSession>) -> ArchiveCapture?)? = null) {
+    private fun newChannel(id: Int) = PttChannel(id, captureFactory?.let { factory -> { sender, codec, peers -> factory(id, sender, codec, peers) } })
 
     private val mutex = Mutex()
     private val channels = LinkedHashMap<Int, PttChannel>()
 
     suspend fun joinChannel(channelId: Int, session: PttSession): PttChannel = mutex.withLock {
-        val channel = channels.getOrPut(channelId) { PttChannel(channelId) }
+        val channel = channels.getOrPut(channelId) { newChannel(channelId) }
         channel.join(session)
         channel
     }
@@ -27,7 +28,7 @@ class ChannelRegistry {
      * call is what created it.
      */
     suspend fun tryJoinChannel(channelId: Int, session: PttSession, capacity: Int): PttChannel? = mutex.withLock {
-        val channel = channels.getOrPut(channelId) { PttChannel(channelId) }
+        val channel = channels.getOrPut(channelId) { newChannel(channelId) }
         if (channel.tryJoin(session, capacity) != null) return@withLock channel
         if (channel.isEmpty()) channels.remove(channelId)
         null

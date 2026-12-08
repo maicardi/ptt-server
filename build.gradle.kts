@@ -23,6 +23,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.slf4j.api)
+    implementation("org.xerial:sqlite-jdbc:3.54.1.0")
+    implementation("io.ktor:ktor-server-partial-content:3.5.2")
     runtimeOnly(libs.logback.classic)
 
     testImplementation(kotlin("test"))

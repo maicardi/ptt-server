@@ -21,8 +21,8 @@ COPY docker/healthcheck.sh /app/healthcheck.sh
 # The keystore lives here. Creating it in the image with the right owner is what lets a named
 # volume mounted at this path stay writable by the non-root user — Docker seeds a fresh volume
 # from the image directory, ownership included.
-RUN mkdir -p /app/certs \
-    && chown -R ptt:ptt /app/certs \
+RUN mkdir -p /app/certs /app/archive \
+    && chown -R ptt:ptt /app/certs /app/archive \
     && chmod +x /app/healthcheck.sh
 
 USER ptt

@@ -20,7 +20,8 @@ enum class FloorRequestResult { GRANTED, ALREADY_HELD_BY_SELF, BUSY }
  * All mutation goes through [mutex]. Fan-out uses [PttSession.offer], which never suspends,
  * so broadcasting inside the lock cannot deadlock on a slow peer.
  */
-class PttChannel(val id: Int) {
+class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, List<PttSession>) -> ArchiveCapture?)? = null) {
+    private var capture: ArchiveCapture? = null
 
     private val mutex = Mutex()
     private val sessions = LinkedHashMap<String, PttSession>()
@@ -38,6 +39,8 @@ class PttChannel(val id: Int) {
     private fun codecLabel() = if (floorEncoding == "opus") "OPUS" else "PCM"
     private fun finishBurst(reason: String) {
         if (floorHolderId == null) return
+        capture?.finish(reason)
+        capture = null
         val elapsed = (System.nanoTime() - burstStart).coerceAtLeast(0L) / 1e9
         val audioSeconds = burstPcmBytes / 32000.0
         val kbps = if (audioSeconds > 0) burstBytes * 8 / audioSeconds / 1000 else 0.0
@@ -68,7 +71,8 @@ class PttChannel(val id: Int) {
      * peers are told. Returns the new peer count.
      */
     suspend fun leave(sessionId: String): Int = mutex.withLock {
-        if (sessions.remove(sessionId) == null) return@withLock sessions.size
+        val removed = sessions.remove(sessionId) ?: return@withLock sessions.size
+        capture?.left(removed)
         if (floorHolderId == sessionId) {
             finishBurst("disconnect")
             floorHolderId = null
@@ -93,6 +97,7 @@ class PttChannel(val id: Int) {
                 burstStart = System.nanoTime()
                 burstBytes = 0; burstFrames = 0; burstPcmBytes = 0
                 burstName = sessions[sessionId]?.name.orEmpty().replace(Regex("[\\r\\n\\t]"), " ")
+                capture = captureFactory?.invoke(requester, floorEncoding, sessions.values.toList())
                 log.info("TX START | CH {} | {} | {} | stream={} | legacy_peers={}", id, burstName, codecLabel(), streamId, sessions.values.count { it.protocolVersion != 2 })
                 broadcastFloorLocked()
                 FloorRequestResult.GRANTED
@@ -152,6 +157,7 @@ class PttChannel(val id: Int) {
             }
             return@withLock true // handled, not a floor violation
         }
+        capture?.frame(payload)
         burstBytes += payload.size.toLong()
         burstFrames++
         burstPcmBytes += if (opus) 1280L else payload.size.toLong()
@@ -195,6 +201,7 @@ class PttChannel(val id: Int) {
 
     private fun admitLocked(session: PttSession) {
         sessions[session.id] = session
+        capture?.joined(session)
         // Enqueue welcome and the current floor atomically before any audio can be relayed.
         session.send(Welcome(session.id, id, sessions.size, protocolVersion = session.protocolVersion, nextEncoding = nextEncoding(), listeners = listenersLocked()))
         if (floorHolderId != null) session.send(floorMessageFor(session.id))

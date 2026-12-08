@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walkie Talkie Archive</title><link rel="stylesheet" href="/archive/style.css">
+<script src="/archive/app.js" defer></script>
+</head>
+<body>
+<header><div class="brand"><span class="logo">WT</span><div><h1>Walkie Talkie Archive</h1><p data-t="subtitle">Archivio amministrativo delle trasmissioni</p></div></div><div class="top-actions"><select id="lang" aria-label="Language"><option value="it">IT</option><option value="en">EN</option></select><button id="logout" hidden data-t="logout">Esci</button></div></header>
+<main>
+<section id="loginPanel" class="login card" hidden>
+<h2 data-t="login">Accesso Super Admin</h2><p data-t="loginNotice">Accesso riservato. Le registrazioni devono essere attivate solo dopo avere informato gli utilizzatori.</p>
+<form id="loginForm">
+<label id="tokenField"><span data-t="token">Token Super Admin</span><input id="token" type="password" autocomplete="off" maxlength="128"></label>
+<label id="browserField"><span data-t="browserName">Nome del browser</span><input id="browserName" maxlength="64" autocomplete="off" placeholder="Desktop"></label>
+<label><span data-t="pin">PIN Super Admin</span><input id="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></label>
+<button type="submit" class="primary" data-t="login">Accedi</button>
+<p class="notice" id="loginError" role="status"></p></form></section>
+<section id="dashboard" hidden>
+<div class="stats" id="stats"></div><p id="archiveWarning" class="notice" role="status"></p>
+<section class="card filters">
+<h2 data-t="filters">Ricerca e filtri</h2>
+<form id="filters">
+<label><span data-t="search">Ricerca libera</span><input name="q" maxlength="128"></label>
+<label><span data-t="tenant">Tenant</span><select name="tenant" id="tenant"><option value="">Tutti</option></select></label>
+<label><span data-t="channel">Canale</span><select name="channel" id="channel"><option value="">Tutti</option></select></label>
+<label><span data-t="sender">Mittente</span><input name="sender" maxlength="128"></label>
+<label><span data-t="peer">Presente</span><input name="peer" maxlength="128"></label>
+<label><span data-t="from">Da</span><input type="datetime-local" name="from"></label>
+<label><span data-t="to">A</span><input type="datetime-local" name="to"></label>
+<label><span data-t="min">Durata minima (s)</span><input type="number" min="0" name="min"></label>
+<label><span data-t="max">Durata massima (s)</span><input type="number" min="0" name="max"></label>
+<label><span data-t="sort">Ordina</span><select name="sort"><option value="recent" data-t="recent">Più recenti</option><option value="old" data-t="old">Più vecchie</option><option value="long" data-t="long">Più lunghe</option><option value="short" data-t="short">Più brevi</option></select></label>
+<div class="buttons"><button class="primary" data-t="search">Cerca</button><button type="reset" data-t="reset">Azzera</button></div>
+</form>
+</section>
+<section class="card player" id="playerPanel" hidden><div><strong id="playing"></strong><p id="playingInfo"></p></div><audio id="audio" controls preload="none"></audio><label><span data-t="speed">Velocità</span><select id="speed"><option>.5</option><option>1</option><option>1.5</option><option>2</option></select></label><button id="stop" data-t="stop">Chiudi</button></section>
+<section class="card records"><div class="toolbar"><h2 id="count"></h2><button id="refresh" data-t="refresh">Aggiorna</button><button id="csv" data-t="csv">CSV</button><button id="playlist" data-t="playlist">Riproduci selezionati</button><button id="zip" data-t="zip">ZIP</button><button id="deleteSelected" class="danger" data-t="delete">Elimina</button></div>
+<label class="check"><input type="checkbox" id="selectAll"> <span data-t="selectAll">Seleziona pagina</span></label><div id="records"></div><div class="pagination"><button id="prev" data-t="prev">Precedente</button><span id="page"></span><button id="next" data-t="next">Successiva</button></div></section>
+<details class="card"><summary data-t="browsers">Browser autorizzati</summary><div id="browsers"></div></details>
+<details class="card"><summary data-t="audit">Audit amministrativo</summary><div id="audit" class="audit"></div></details>
+<p class="foot" data-t="presenceNotice">Presenza sul canale ≠ ascolto effettivo. Gli orari sono mostrati nel fuso locale del browser.</p>
+</section>
+</main>
+</body></html>

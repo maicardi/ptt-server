@@ -25,6 +25,8 @@ class PttSession(
     val receiveOnly: Boolean = false,
     private val onRevoked: () -> Unit = {},
 ) {
+    // Assigned by the authorized tenant admission, never by a client-supplied name.
+    internal var archiveDeviceId: String = ""
     private val outbound = Channel<Frame>(
         capacity = queueCapacity,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
