@@ -29,8 +29,9 @@ private const val ADMIN_MS = 900_000L
 @Serializable internal data class TenantInfo(val id: String, val name: String, val maxDevices: Int = 50, val memberInvites: Boolean = false, val suspended: Boolean = false)
 @Serializable internal enum class TenantRole { MEMBER, ADMIN }
 @Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
-@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>)
-@Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
+@Serializable internal data class DeviceDescription(val platform: String, val manufacturer: String = "", val model: String = "")
+@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>, val description: DeviceDescription? = null)
+@Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false, val description: DeviceDescription? = null)
 @Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
 @Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean, val issuedBy: String = "super")
 @Serializable internal data class InviteInfo(val id: String, val expiresAt: Long)
@@ -316,9 +317,24 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         mutate(data.copy(devices = data.devices.filterNot { it.id == device.id } + next), admin, id, "super_enroll_own_radio")
         ActivatedDevice(device.id, radioToken)
     }
+    /** Self-reported display metadata, not used as identity or authorization. */
+    suspend fun describeDevice(token: String, description: DeviceDescription) = lock.withLock {
+        val id = actor(token)
+        if (id == "super") throw TenantDenied()
+        require(description.platform in setOf("Android", "Linux", "Windows", "macOS", "iOS", "Desktop"))
+        fun clean(value: String): String {
+            require(value.length <= 96 && value.none { it.isISOControl() })
+            return value.trim()
+        }
+        val next = description.copy(manufacturer = clean(description.manufacturer), model = clean(description.model))
+        val current = data.devices.first { it.id == id }
+        if (current.description != next) {
+            persist(data.copy(devices = data.devices.map { if (it.id == id) it.copy(description = next) else it }))
+        }
+    }
     suspend fun devices(token: String, session: String, id: String): List<DeviceInfo> = lock.withLock {
         admin(token, session, id)
-        data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite, it.mayMultiRx) } }
+        data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite, it.mayMultiRx, d.description) } }
     }
     suspend fun setRole(token: String, session: String, id: String, device: String, role: TenantRole, mayInvite: Boolean) = lock.withLock {
         val a = superAdmin(token, session)

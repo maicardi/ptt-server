@@ -64,3 +64,5 @@ required before deployment.
 ### Super administrator's own desktop radio
 
 POST `/api/v3/super/tenants/{tenantId}/own-radio` requires the bootstrap token and an elevated Super Admin session. The body contains `name` and optionally the existing radio `deviceToken`. It creates or reuses a separate revocable device credential, adds ordinary membership without consuming an invitation, respects suspension and device limits, and is idempotent for an existing membership. Existing roles and permissions remain unchanged. The bootstrap credential must never be used by the desktop radio transport.
+
+Device descriptions: `PUT /api/v3/device/description` accepts `platform`, `manufacturer`, `model` from the authenticated radio device itself. Descriptions are optional, are returned only in authorized tenant device lists, and are display hints, not identity or authentication. Older records default to no description. No serial numbers or hardware IDs are required.

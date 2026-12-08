@@ -58,6 +58,12 @@ internal fun Route.tenantRoutes(config: ServerConfig) {
                 call.respond(store.activate(req.code, req.name, req.pin, call.token().takeIf { it.isNotBlank() }))
             }
         }
+        put("/device/description") {
+            call.checked {
+                store.describeDevice(call.token(), call.body<DeviceDescription>())
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
         get("/admin/pin") { call.checked { call.respond(PinStatus(store.pinStatus(call.token()))) } }
         post("/admin/pin") { call.checked { store.enrollPin(call.token(), call.body<PinRequest>().pin); call.respond(HttpStatusCode.NoContent) } }
         post("/admin/session") { call.checked { call.respond(store.elevate(call.token(), call.body<PinRequest>().pin)) } }

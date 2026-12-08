@@ -79,6 +79,29 @@ class TenantStoreTest {
             assertFalse(raw.contains(child.token)); assertFalse(raw.contains(familyInvite.code))
         } finally { root.toFile().deleteRecursively() }
     }
+    @Test fun deviceDescriptionIsSelfReportedScopedAndPersistent() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("tenants-description")
+        try {
+            val cfg = config(root)
+            val s = TenantStore(cfg)
+            val admin = s.elevate(superToken, pin).token
+            val phone = s.activate(s.issue(superToken, admin, FAMILY_TENANT, TenantRole.MEMBER, false).code, "Marco", "", null)
+            val desktop = s.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Marco", null)
+            val description = DeviceDescription("Android", "Example", "Phone")
+            assertNull(s.devices(superToken, admin, FAMILY_TENANT).first { it.id == phone.deviceId }.description)
+            s.describeDevice(phone.token, description)
+            assertEquals(description, s.devices(superToken, admin, FAMILY_TENANT).first { it.id == phone.deviceId }.description)
+            assertNull(s.devices(superToken, admin, FAMILY_TENANT).first { it.id == desktop.deviceId }.description)
+            assertFailsWith<TenantDenied> { s.describeDevice(superToken, description) }
+            assertFailsWith<TenantDenied> { s.describeDevice("invalid", description) }
+            assertFailsWith<IllegalArgumentException> { s.describeDevice(phone.token, description.copy(model = "x".repeat(97))) }
+            val restarted = TenantStore(cfg)
+            val lease = restarted.elevate(superToken, pin).token
+            assertEquals(description, restarted.devices(superToken, lease, FAMILY_TENANT).first { it.id == phone.deviceId }.description)
+            restarted.revoke(superToken, lease, FAMILY_TENANT, phone.deviceId)
+            assertFailsWith<TenantDenied> { restarted.describeDevice(phone.token, description) }
+        } finally { root.toFile().deleteRecursively() }
+    }
     @Test fun directSuperAdminRadioEnrollment() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants-own-radio")
         try {
