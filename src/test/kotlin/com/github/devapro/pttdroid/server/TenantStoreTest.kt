@@ -79,6 +79,37 @@ class TenantStoreTest {
             assertFalse(raw.contains(child.token)); assertFalse(raw.contains(familyInvite.code))
         } finally { root.toFile().deleteRecursively() }
     }
+    @Test fun directSuperAdminRadioEnrollment() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("tenants-own-radio")
+        try {
+            var now = 100L
+            val cfg = config(root)
+            val s = TenantStore(cfg) { now }
+            val admin = s.elevate(superToken, pin).token
+            val friends = s.create(superToken, admin, "Friends")
+            val radio = s.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Desktop", null)
+            assertNotEquals(superToken, radio.token)
+            assertEquals(listOf(FAMILY_TENANT), s.list(radio.token).map { it.tenant.id })
+            assertEquals(TenantRole.MEMBER, s.list(radio.token).single().role)
+            assertFailsWith<TenantDenied> { s.catalog(radio.token, friends.id) }
+            assertFailsWith<TenantDenied> { s.enrollOwnRadio(radio.token, admin, friends.id, "Desktop", radio.token) }
+            assertFailsWith<TenantDenied> { s.enrollOwnRadio(superToken, admin, friends.id, "Desktop", superToken) }
+            assertFailsWith<TenantDenied> { s.enrollOwnRadio(superToken, "", friends.id, "Desktop", radio.token) }
+            val added = s.enrollOwnRadio(superToken, admin, friends.id, "Desktop", radio.token)
+            assertEquals(radio, added)
+            assertEquals(added, s.enrollOwnRadio(superToken, admin, friends.id, "Desktop", radio.token))
+            assertEquals(1, s.devices(superToken, admin, friends.id).size)
+            assertEquals(2, s.list(radio.token).size)
+            assertTrue(s.invites(superToken, admin, friends.id).isEmpty())
+            s.configure(superToken, admin, friends.id, "Friends", 1, false, false)
+            assertFailsWith<TenantConflict> { s.enrollOwnRadio(superToken, admin, friends.id, "Other", null) }
+            s.configure(superToken, admin, friends.id, "Friends", 1, false, true)
+            assertFailsWith<TenantDenied> { s.enrollOwnRadio(superToken, admin, friends.id, "Desktop", radio.token) }
+            now += 900_001
+            assertFailsWith<TenantDenied> { s.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Desktop", radio.token) }
+            assertEquals(listOf(FAMILY_TENANT), TenantStore(cfg).list(radio.token).map { it.tenant.id })
+        } finally { root.toFile().deleteRecursively() }
+    }
     @Test fun activationWithoutPinAndDeferredEnrollment() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants-deferred-pin")
         try {

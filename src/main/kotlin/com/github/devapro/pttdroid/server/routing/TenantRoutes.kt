@@ -20,6 +20,9 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable private data class ConfigureTenantRequest(val name: String, val maxDevices: Int, val memberInvites: Boolean, val suspended: Boolean)
 @Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
+@Serializable private data class OwnRadioRequest(val name: String, val deviceToken: String? = null) {
+    override fun toString() = "OwnRadioRequest(credentials=<redacted>)"
+}
 @Serializable private data class MemberInviteRequest(val allowed: Boolean)
 @Serializable private data class RoleRequest(val role: TenantRole, val mayInvite: Boolean = false)
 @Serializable private data class ApiHealth(val status: String = "ok", val protocolVersion: Int = PROTOCOL_VERSION, val tenantApiVersion: Int = 1)
@@ -69,6 +72,12 @@ internal fun Route.tenantRoutes(config: ServerConfig) {
             }
         }
         delete("/super/tenants/{tenantId}") { call.checked { store.delete(call.token(), call.adminSession(), call.id()); call.respond(HttpStatusCode.NoContent) } }
+        post("/super/tenants/{tenantId}/own-radio") {
+            call.checked {
+                val r = call.body<OwnRadioRequest>()
+                call.respond(store.enrollOwnRadio(call.token(), call.adminSession(), call.id(), r.name, r.deviceToken))
+            }
+        }
         put("/super/tenants/{tenantId}/devices/{deviceId}") {
             call.checked {
                 val r = call.body<RoleRequest>()

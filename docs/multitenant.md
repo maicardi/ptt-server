@@ -60,3 +60,7 @@ can grant or withdraw it. Additional WebSockets send X-PTT-Receive-Only: 1; the 
 floor requests from them and allows at most one primary TX-capable socket per device across all
 tenants. Revocation of the permission closes only its RX-only sockets. Client integration remains
 required before deployment.
+
+### Super administrator's own desktop radio
+
+POST `/api/v3/super/tenants/{tenantId}/own-radio` requires the bootstrap token and an elevated Super Admin session. The body contains `name` and optionally the existing radio `deviceToken`. It creates or reuses a separate revocable device credential, adds ordinary membership without consuming an invitation, respects suspension and device limits, and is idempotent for an existing membership. Existing roles and permissions remain unchanged. The bootstrap credential must never be used by the desktop radio transport.

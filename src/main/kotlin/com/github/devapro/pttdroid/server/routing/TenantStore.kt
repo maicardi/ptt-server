@@ -293,6 +293,29 @@ internal class TenantStore(private val config: ServerConfig, private val clock: 
         mutate(data.copy(devices = data.devices.filterNot { it.id == d.id } + next, invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
         ActivatedDevice(d.id, issued)
     }
+    /** Direct enrollment of the administrator's own radio. Never use the bootstrap token as a radio token.
+     * An existing device proves possession of its own credential; repeat membership requests are idempotent.
+     */
+    suspend fun enrollOwnRadio(token: String, session: String, id: String, name: String, existingToken: String?): ActivatedDevice = lock.withLock {
+        val admin = superAdmin(token, session)
+        require(name.trim().length in 1..32)
+        val t = tenant(id)
+        if (t.suspended) throw TenantDenied()
+        val existing = existingToken?.let {
+            val deviceId = actor(it)
+            if (deviceId == "super") throw TenantDenied()
+            data.devices.first { d -> d.id == deviceId }
+        }
+        if (existing != null && existing.memberships.any { it.tenantId == id }) {
+            return@withLock ActivatedDevice(existing.id, checkNotNull(existingToken))
+        }
+        if (data.devices.count { d -> d.memberships.any { it.tenantId == id } } >= t.maxDevices) throw TenantConflict()
+        val radioToken = existingToken ?: secret()
+        val device = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(radioToken), "", emptyList())
+        val next = device.copy(memberships = device.memberships + Membership(id, TenantRole.MEMBER))
+        mutate(data.copy(devices = data.devices.filterNot { it.id == device.id } + next), admin, id, "super_enroll_own_radio")
+        ActivatedDevice(device.id, radioToken)
+    }
     suspend fun devices(token: String, session: String, id: String): List<DeviceInfo> = lock.withLock {
         admin(token, session, id)
         data.devices.mapNotNull { d -> d.memberships.firstOrNull { it.tenantId == id }?.let { DeviceInfo(d.id, d.name, it.role, it.mayInvite, it.mayMultiRx) } }
