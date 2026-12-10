@@ -1,0 +1,147 @@
+package com.github.devapro.pttdroid.server.delivery
+
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.sql.DriverManager
+import java.util.UUID
+
+internal data class DeliveryMessage(
+    val id: String, val tenantId: String, val senderId: String,
+    val kind: DestinationKind, val destination: String, val createdAt: Long,
+)
+internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int)
+internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
+
+/**
+ * Independent transactional delivery storage. Complete PCM16LE only, no live relay I/O.
+ * One payload per message; candidate membership frozen on acceptance. All operations must
+ * run on an IO dispatcher, after current authorization is checked by the eventual API.
+ * No HTTP routes are exposed by this component.
+ */
+internal class DeliveryStore(
+    path: Path,
+    private val maxBytes: Long,
+    private val retentionMs: Long = 7L * 24 * 60 * 60 * 1000,
+    private val maxDurationMs: Long = 5L * 60 * 1000,
+) : AutoCloseable {
+    init { require(maxBytes > 0 && retentionMs > 0 && maxDurationMs in 1000..3600000) }
+    private val db = DriverManager.getConnection("jdbc:sqlite:" + path.toAbsolutePath())
+    init {
+        db.createStatement().use { s ->
+            s.execute("PRAGMA journal_mode=WAL")
+            s.execute("PRAGMA synchronous=FULL")
+            s.execute("PRAGMA foreign_keys=ON")
+            s.execute("PRAGMA busy_timeout=5000")
+            s.execute("""CREATE TABLE IF NOT EXISTS messages(
+                id TEXT PRIMARY KEY, tenant TEXT NOT NULL, sender TEXT NOT NULL,
+                kind TEXT NOT NULL, destination TEXT NOT NULL, created INTEGER NOT NULL,
+                accepted INTEGER NOT NULL, expires INTEGER NOT NULL, sha TEXT NOT NULL,
+                bytes INTEGER NOT NULL, pcm BLOB)""")
+            s.execute("""CREATE TABLE IF NOT EXISTS slots(
+                message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                slot TEXT NOT NULL, delivered_by TEXT, delivered_at INTEGER, listened_at INTEGER,
+                PRIMARY KEY(message,slot))""")
+            s.execute("""CREATE TABLE IF NOT EXISTS candidates(
+                message TEXT NOT NULL, slot TEXT NOT NULL, device TEXT NOT NULL,
+                PRIMARY KEY(message,slot,device),
+                FOREIGN KEY(message,slot) REFERENCES slots(message,slot) ON DELETE CASCADE)""")
+            s.execute("CREATE INDEX IF NOT EXISTS pending_device ON candidates(device,message)")
+        }
+    }
+
+    private fun <T> transaction(block: () -> T): T {
+        db.autoCommit = false
+        try { val result = block(); db.commit(); return result }
+        catch (e: Throwable) { db.rollback(); throw e }
+        finally { db.autoCommit = true }
+    }
+    private fun digest(pcm: ByteArray) = MessageDigest.getInstance("SHA-256").digest(pcm)
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long): AcceptResult {
+        require(UUID.fromString(message.id).toString() == message.id)
+        require(message.tenantId.isNotBlank() && message.senderId.isNotBlank() && message.destination.isNotBlank())
+        require(pcm.isNotEmpty() && pcm.size % 2 == 0 && pcm.size.toLong() <= maxDurationMs * 32)
+        require(slots.size <= 2048 && slots.map { it.key }.distinct().size == slots.size)
+        require(slots.all { it.key.isNotBlank() && it.candidates.isNotEmpty() && it.candidates.size <= 2048 && message.senderId !in it.candidates })
+        require(now >= 0 && now <= Long.MAX_VALUE - retentionMs)
+        val hash = digest(pcm)
+        return transaction {
+            val existing = db.prepareStatement("SELECT tenant,sender,kind,destination,created,sha FROM messages WHERE id=?").use { q ->
+                q.setString(1,message.id)
+                q.executeQuery().use { r ->
+                    if (!r.next()) null else if (r.getString(1)==message.tenantId && r.getString(2)==message.senderId &&
+                        r.getString(3)==message.kind.name && r.getString(4)==message.destination && r.getLong(5)==message.createdAt &&
+                        r.getString(6)==hash) AcceptResult.ALREADY_ACCEPTED else AcceptResult.CONFLICT
+                }
+            }
+            if (existing != null) return@transaction existing
+            val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE pcm IS NOT NULL").use { r -> r.next(); r.getLong(1) } }
+            if (pcm.size.toLong() > maxBytes - used) return@transaction AcceptResult.QUOTA_EXCEEDED
+            db.prepareStatement("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?)").use { q ->
+                q.setString(1,message.id); q.setString(2,message.tenantId); q.setString(3,message.senderId)
+                q.setString(4,message.kind.name); q.setString(5,message.destination); q.setLong(6,message.createdAt)
+                q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
+                q.setBytes(11,pcm); q.executeUpdate()
+            }
+            for (slot in slots) {
+                db.prepareStatement("INSERT INTO slots(message,slot) VALUES(?,?)").use { q ->
+                    q.setString(1,message.id); q.setString(2,slot.key); q.executeUpdate()
+                }
+                db.prepareStatement("INSERT INTO candidates VALUES(?,?,?)").use { q ->
+                    for (device in slot.candidates) { q.setString(1,message.id); q.setString(2,slot.key); q.setString(3,device); q.addBatch() }
+                    q.executeBatch()
+                }
+            }
+            AcceptResult.ACCEPTED
+        }
+    }
+
+    @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50): List<PendingDelivery> =
+        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes FROM messages m
+            JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
+            WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
+            ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
+            q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setInt(4,limit.coerceIn(1,100))
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5))) } }
+        }
+
+    @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
+        db.prepareStatement("""SELECT m.pcm FROM messages m JOIN slots s ON s.message=m.id
+            JOIN candidates c ON c.message=s.message AND c.slot=s.slot
+            WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND s.delivered_by IS NULL AND m.expires>?""").use { q ->
+            q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setLong(5,now)
+            q.executeQuery().use { r -> if(r.next()) r.getBytes(1) else null }
+        }
+
+    /** Only the first successful ACK wins a slot; repeated ACK by that winner is idempotent. */
+    @Synchronized fun acknowledge(tenant: String, device: String, id: String, slot: String, sha256: String, now: Long): Boolean =
+        transaction {
+            val eligible = db.prepareStatement("""SELECT s.delivered_by,m.expires FROM slots s
+                JOIN messages m ON m.id=s.message JOIN candidates c ON c.message=s.message AND c.slot=s.slot
+                WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND m.sha=?""").use { q ->
+                q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setString(5,sha256)
+                q.executeQuery().use { r -> if(r.next()) Pair(r.getString(1),r.getLong(2)) else null }
+            } ?: return@transaction false
+            if (eligible.first != null) return@transaction eligible.first == device
+            if (eligible.second <= now) return@transaction false
+            db.prepareStatement("UPDATE slots SET delivered_by=?,delivered_at=? WHERE message=? AND slot=? AND delivered_by IS NULL").use { q ->
+                q.setString(1,device); q.setLong(2,now); q.setString(3,id); q.setString(4,slot); q.executeUpdate()==1
+            }
+        }
+
+    @Synchronized fun listened(tenant: String, device: String, id: String, slot: String, now: Long): Boolean =
+        db.prepareStatement("""UPDATE slots SET listened_at=coalesce(listened_at,?)
+            WHERE message=? AND slot=? AND delivered_by=? AND EXISTS(SELECT 1 FROM messages WHERE id=? AND tenant=?)""").use { q ->
+            q.setLong(1,now); q.setString(2,id); q.setString(3,slot); q.setString(4,device); q.setString(5,id); q.setString(6,tenant)
+            q.executeUpdate()==1
+        }
+
+    /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
+    @Synchronized fun expireAudio(now: Long): Int =
+        db.prepareStatement("UPDATE messages SET pcm=NULL WHERE expires<=? AND pcm IS NOT NULL").use { q ->
+            q.setLong(1,now); q.executeUpdate()
+        }
+
+    @Synchronized override fun close() { db.close() }
+}
