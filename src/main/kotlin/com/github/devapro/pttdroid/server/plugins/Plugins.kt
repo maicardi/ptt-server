@@ -88,7 +88,11 @@ fun Application.pttModule(
     if (delivery != null) {
         val cleanup = launch(Dispatchers.IO) {
             while (isActive) {
-                try { delivery.expireAudio(System.currentTimeMillis()) }
+                try {
+                    val now=System.currentTimeMillis()
+                    delivery.expireAudio(now)
+                    delivery.prunePresence(now-(config.deliveryRetentionDays+1L)*86400000L)
+                }
                 catch (e: Exception) { log.error("Delivery expiry failed", e) }
                 delay(60_000)
             }

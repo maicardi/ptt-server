@@ -9,6 +9,8 @@ import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationStopped
+import kotlinx.coroutines.*
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -52,7 +54,14 @@ private suspend fun ApplicationCall.checked(block: suspend () -> Unit) {
 
 /** Exclusive route set: legacy shared-token routes are not installed when this mode is enabled. */
 internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null, delivery: DeliveryStore? = null) {
-    val store = TenantStore(config, archive = archive)
+    val store = TenantStore(config, archive = archive, delivery = delivery)
+    if(delivery!=null) {
+        val app = application
+        val heartbeat = app.launch(Dispatchers.IO) {
+            while(isActive) { store.heartbeatDelivery(); delay(10_000) }
+        }
+        app.monitor.subscribe(ApplicationStopped) { heartbeat.cancel() }
+    }
     if (archive != null) archiveRoutes(config, store, archive)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     get("/health") { call.respond(ApiHealth()) }

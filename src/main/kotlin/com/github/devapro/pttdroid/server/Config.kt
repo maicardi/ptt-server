@@ -35,6 +35,7 @@ data class ServerConfig(
     val deliveryMaxBytes: Long = 5_000_000_000L,
     val deliveryMaxSeconds: Int = 300,
     val deliveryRetentionDays: Int = 7,
+    val deliveryGroupGraceMinutes: Int = 15,
 ) {
     val channelRange: IntRange get() = 1..maxChannel
 
@@ -96,6 +97,7 @@ data class ServerConfig(
             deliveryMaxBytes = env("PTT_DELIVERY_MAX_MB").toIntOr(5000, 100..100000).toLong() * 1_000_000L,
             deliveryMaxSeconds = env("PTT_DELIVERY_MAX_SECONDS").toIntOr(300, 1..3600),
             deliveryRetentionDays = env("PTT_DELIVERY_RETENTION_DAYS").toIntOr(7, 1..30),
+            deliveryGroupGraceMinutes = env("PTT_DELIVERY_GROUP_GRACE_MINUTES").toIntOr(15, 0..1440),
         )
 
         private fun String?.toIntOr(default: Int, allowed: IntRange): Int {

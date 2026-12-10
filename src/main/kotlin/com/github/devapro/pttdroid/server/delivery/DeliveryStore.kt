@@ -55,6 +55,14 @@ internal class DeliveryStore(
                 PRIMARY KEY(message,slot,device),
                 FOREIGN KEY(message,slot) REFERENCES slots(message,slot) ON DELETE CASCADE)""")
             s.execute("CREATE INDEX IF NOT EXISTS pending_device ON candidates(device,message)")
+            s.execute("""CREATE TABLE IF NOT EXISTS group_presence(
+                session TEXT PRIMARY KEY, tenant TEXT NOT NULL, channel INTEGER NOT NULL,
+                device TEXT NOT NULL, nickname TEXT NOT NULL, receive_only INTEGER NOT NULL,
+                ignore_same_name INTEGER NOT NULL, joined INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+                left_at INTEGER, withdrawn_at INTEGER)""")
+            s.execute("CREATE INDEX IF NOT EXISTS group_presence_lookup ON group_presence(tenant,channel,joined)")
+            // Open rows left by a process crash get grace only from their last durable heartbeat.
+            s.execute("UPDATE group_presence SET left_at=last_seen WHERE left_at IS NULL")
         }
     }
 
@@ -146,6 +154,68 @@ internal class DeliveryStore(
             WHERE message=? AND slot=? AND delivered_by=? AND EXISTS(SELECT 1 FROM messages WHERE id=? AND tenant=?)""").use { q ->
             q.setLong(1,now); q.setString(2,id); q.setString(3,slot); q.setString(4,device); q.setString(5,id); q.setString(6,tenant)
             q.executeUpdate()==1
+        }
+
+    /** Register a session only after authenticated channel admission. A new primary tuning
+     * invalidates grace on the previous primary channel, without touching separate Multi-RX.
+     */
+    @Synchronized fun presenceJoin(session: String, tenant: String, channel: Int, device: String,
+        nickname: String, receiveOnly: Boolean, ignoreSameName: Boolean, now: Long) = transaction {
+        if(!receiveOnly) db.prepareStatement("""UPDATE group_presence SET withdrawn_at=?
+            WHERE device=? AND receive_only=0 AND withdrawn_at IS NULL AND (tenant<>? OR channel<>?)""").use { q ->
+            q.setLong(1,now);q.setString(2,device);q.setString(3,tenant);q.setInt(4,channel);q.executeUpdate()
+        }
+        db.prepareStatement("""INSERT INTO group_presence(session,tenant,channel,device,nickname,receive_only,
+            ignore_same_name,joined,last_seen) VALUES(?,?,?,?,?,?,?,?,?)""").use { q ->
+            q.setString(1,session);q.setString(2,tenant);q.setInt(3,channel);q.setString(4,device);q.setString(5,nickname)
+            q.setBoolean(6,receiveOnly);q.setBoolean(7,ignoreSameName);q.setLong(8,now);q.setLong(9,now);q.executeUpdate()
+        }
+        Unit
+    }
+
+    @Synchronized fun presenceHeartbeat(sessions: List<String>, now: Long) {
+        if(sessions.isEmpty()) return
+        transaction {
+            db.prepareStatement("UPDATE group_presence SET last_seen=max(last_seen,?) WHERE session=? AND left_at IS NULL").use { q ->
+                for(id in sessions) { q.setLong(1,now);q.setString(2,id);q.addBatch() }
+                q.executeBatch()
+            }
+        }
+    }
+
+    @Synchronized fun presenceLeave(session: String, now: Long, withdrawn: Boolean = false) {
+        db.prepareStatement("""UPDATE group_presence SET left_at=coalesce(left_at,?),
+            last_seen=CASE WHEN left_at IS NULL THEN max(last_seen,?) ELSE last_seen END,
+            withdrawn_at=CASE WHEN ? THEN coalesce(withdrawn_at,?) ELSE withdrawn_at END WHERE session=?""").use { q ->
+            q.setLong(1,now);q.setLong(2,now);q.setBoolean(3,withdrawn);q.setLong(4,now);q.setString(5,session);q.executeUpdate()
+        }
+    }
+
+    @Synchronized fun presenceWithdraw(tenant: String, device: String, now: Long, receiveOnly: Boolean = false) {
+        db.prepareStatement("""UPDATE group_presence SET withdrawn_at=?
+            WHERE tenant=? AND device=? AND withdrawn_at IS NULL AND (?=0 OR receive_only=1)""").use { q ->
+            q.setLong(1,now);q.setString(2,tenant);q.setString(3,device);q.setBoolean(4,receiveOnly);q.executeUpdate()
+        }
+    }
+
+    /** Historical recipient lookup, not current socket presence. Authorization/PIN checks
+     * at acceptance and download remain the responsibility of the eventual group API.
+     */
+    @Synchronized fun groupPresenceAt(tenant: String, channel: Int, at: Long, graceMs: Long): List<RadioDevice> {
+        require(at>=0 && graceMs>=0)
+        return db.prepareStatement("""SELECT device,nickname,ignore_same_name,last_seen FROM group_presence
+            WHERE tenant=? AND channel=? AND joined<=? AND (withdrawn_at IS NULL OR withdrawn_at>?)
+            AND (left_at IS NULL OR left_at>=?) ORDER BY joined DESC""").use { q ->
+            q.setString(1,tenant);q.setInt(2,channel);q.setLong(3,at);q.setLong(4,at);q.setLong(5,(at-graceMs).coerceAtLeast(0))
+            q.executeQuery().use { r -> buildList {
+                while(r.next()) add(RadioDevice(r.getString(1),r.getString(2),null,minOf(at,r.getLong(4)),true,r.getBoolean(3)))
+            }.distinctBy { it.id } }
+        }
+    }
+
+    @Synchronized fun prunePresence(before: Long): Int =
+        db.prepareStatement("DELETE FROM group_presence WHERE left_at IS NOT NULL AND left_at<?").use { q ->
+            q.setLong(1,before);q.executeUpdate()
         }
 
     @Synchronized fun status(tenant: String, sender: String, id: String): DeliveryStatus? {

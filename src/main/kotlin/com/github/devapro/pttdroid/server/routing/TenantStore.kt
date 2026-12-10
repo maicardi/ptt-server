@@ -3,6 +3,9 @@ package com.github.devapro.pttdroid.server.routing
 import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.archive.ArchiveService
 import com.github.devapro.pttdroid.server.delivery.DeviceClass
+import com.github.devapro.pttdroid.server.delivery.DeliveryStore
+import kotlinx.coroutines.Dispatchers
+import org.slf4j.LoggerFactory
 import com.github.devapro.pttdroid.server.delivery.RadioDevice
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
 import com.github.devapro.pttdroid.server.domain.PttChannel
@@ -55,8 +58,18 @@ internal class TenantConflict : IllegalStateException()
 /** Single authority lock: membership checks, admission, revocation and durable mutations serialize.
  * No token or invite code is persisted in clear text. Channel state is scoped to an immutable UUID.
  */
-internal class TenantStore(private val config: ServerConfig, private val archive: ArchiveService? = null, private val clock: () -> Long = System::currentTimeMillis) {
+internal class TenantStore(private val config: ServerConfig, private val archive: ArchiveService? = null, private val clock: () -> Long = System::currentTimeMillis, private val delivery: DeliveryStore? = null) {
     private val lock = Mutex()
+    private val deliveryLog = LoggerFactory.getLogger("GroupPresence")
+    private suspend fun notePresence(block: (DeliveryStore) -> Unit) {
+        val storage = delivery ?: return
+        withContext(Dispatchers.IO) {
+            try { block(storage) } catch (e: Exception) { deliveryLog.error("Unable to persist group presence",e) }
+        }
+    }
+    suspend fun heartbeatDelivery() = lock.withLock {
+        notePresence { it.presenceHeartbeat(live.keys.toList(),clock()) }
+    }
     private val random = SecureRandom()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val root = Path.of(config.tenantDataDir).toAbsolutePath()
@@ -401,10 +414,14 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         revokeLive(id, device)
     }
     private suspend fun revokeLive(id: String, device: String?, receiveOnly: Boolean = false) = withContext(NonCancellable) {
+        // Withdraw even recently disconnected subscriptions on revocation/admin disconnect.
+        val affected = if(device!=null) listOf(device) else data.devices.map { it.id }
+        notePresence { storage -> for(d in affected) storage.presenceWithdraw(id,d,clock(),receiveOnly) }
         for (l in live.values.filter { it.tenant == id && (device == null || it.device == device) && (!receiveOnly || it.session.receiveOnly) }) {
             spaces[id]?.registry?.leaveChannel(l.channel, l.session.id)
             l.session.revoke()
             live.remove(l.session.id)
+            notePresence { it.presenceLeave(l.session.id,clock(),withdrawn=true) }
         }
     }
     suspend fun audit(token: String, session: String, id: String): List<AuditEntry> = lock.withLock {
@@ -449,13 +466,17 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         session.archiveDeviceId = a
         s.directory.admit(channel, pin) {
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
-            if (p != null) live[session.id] = Live(id, a, channel, session)
+            if (p != null) {
+                live[session.id] = Live(id, a, channel, session)
+                if(a!="super") notePresence { it.presenceJoin(session.id,id,channel,a,session.name,session.receiveOnly,session.ignoreSameName,clock()) }
+            }
             joined(p)
         }
     }
     suspend fun leave(id: String, channel: Int, sessionId: String) = lock.withLock {
         spaces[id]?.registry?.leaveChannel(channel, sessionId)
         live.remove(sessionId)
+        notePresence { it.presenceLeave(sessionId,clock()) }
         Unit
     }
 }
