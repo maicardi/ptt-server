@@ -469,10 +469,13 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         session.archiveDeviceId = a
         val deliveryEpoch = if(delivery!=null) s.directory.deliveryEpoch(channel) else null
         s.directory.admit(channel, pin) {
+            // Welcome is enqueued by tryJoinChannel. Take the admission timestamp before
+            // it becomes observable on the wire, under the authenticated tenant lock.
+            val admittedAt=clock()
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
             if (p != null) {
                 live[session.id] = Live(id, a, channel, session)
-                if(a!="super") notePresence { it.presenceJoin(session.id,id,channel,a,session.name,session.receiveOnly,session.ignoreSameName,clock(),deliveryEpoch) }
+                if(a!="super") notePresence { it.presenceJoin(session.id,id,channel,a,session.name,session.receiveOnly,session.ignoreSameName,admittedAt,deliveryEpoch) }
             }
             joined(p)
         }
