@@ -18,7 +18,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 @Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean)
-@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = false, val maxSeconds: Int, val retentionDays: Int)
+@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
 
@@ -45,13 +45,13 @@ private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeou
     out.toByteArray().also { require(it.isNotEmpty() && it.size % 2 == 0) }
 }
 
-/** Development API: direct store-and-forward only. Group and live integration are not advertised. */
+/** Store-and-forward API. Live transmission reconciliation is not advertised here. */
 internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, store: DeliveryStore) {
     val permits = Semaphore(2)
     fun ApplicationCall.token() = request.headers[TOKEN_HEADER].orEmpty()
     fun ApplicationCall.tenant() = parameters["tenantId"].orEmpty()
     fun ApplicationCall.messageId() = parameters["messageId"].orEmpty().also { require(UUID.fromString(it).toString()==it) }
-    fun ApplicationCall.slot() = parameters["slot"].orEmpty().also { require(it in setOf("MOBILE","DESKTOP")) }
+    fun ApplicationCall.slot() = parameters["slot"].orEmpty().also { require(it in setOf("MOBILE","DESKTOP") || it.matches(Regex("device:[0-9a-f-]{36}"))) }
 
     route("/delivery") {
         get("/capabilities") { call.deliveryChecked {
@@ -101,10 +101,54 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                 }
             } finally { permits.release() }
         } }
+        // Deferred-only group transmissions. Live burst reconciliation will use a separate
+        // negotiated message identifier; never silently upload a live burst twice.
+        put("/group/{channel}/{messageId}") { call.deliveryChecked {
+            val id=call.messageId()
+            val channel=call.parameters["channel"]?.toIntOrNull() ?: throw IllegalArgumentException()
+            require(channel in 1..20)
+            val created=call.request.headers["X-PTT-Created-Ms"]?.toLongOrNull() ?: throw IllegalArgumentException()
+            val expected=call.request.headers["X-PTT-SHA256"].orEmpty()
+            require(expected.matches(Regex("[0-9a-f]{64}")))
+            authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
+            if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            try {
+                val pcm=call.boundedPcm(config.deliveryMaxSeconds*32000)
+                val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
+                require(hash==expected)
+                val result=withContext(Dispatchers.IO) {
+                    authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
+                        val now=System.currentTimeMillis()
+                        require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
+                        val epoch=authority.deliveryEpochLocked(call.tenant(),channel) ?: throw TenantDenied()
+                        val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.GROUP,channel.toString(),created,
+                            devices.first { it.id==actor }.nickname,epoch)
+                        if(store.status(call.tenant(),actor,id)!=null) store.accept(message,pcm,emptyList(),now)
+                        else {
+                            if(!store.senderTunedAt(call.tenant(),channel,actor,created,epoch)) throw TenantDenied()
+                            val at=minOf(created,now)
+                            val authorized=devices.map { it.id }.toSet()
+                            val present=store.groupPresenceAt(call.tenant(),channel,at,config.deliveryGroupGraceMinutes*60000L,epoch)
+                                .filter { it.id in authorized }
+                            val slots=RecipientPolicy.group(present,actor,message.senderName.orEmpty(),at,config.deliveryGroupGraceMinutes*60000L)
+                            store.accept(message,pcm,slots,now)
+                        }
+                    }
+                }
+                when(result) {
+                    AcceptResult.ACCEPTED, AcceptResult.ALREADY_ACCEPTED -> call.respond(UploadAck(id,hash))
+                    AcceptResult.CONFLICT -> call.respond(HttpStatusCode.Conflict)
+                    AcceptResult.QUOTA_EXCEEDED -> call.respond(HttpStatusCode.InsufficientStorage)
+                }
+            } finally { permits.release() }
+        } }
         get("/pending") { call.deliveryChecked {
             val pending=withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
-                    store.pending(call.tenant(),actor,System.currentTimeMillis()).filter { it.kind=="DIRECT" }
+                    store.pending(call.tenant(),actor,System.currentTimeMillis()).filter { row ->
+                        if(row.kind=="DIRECT") true else row.accessEpoch!=null &&
+                            authority.deliveryEpochLocked(call.tenant(),row.destination.toInt())==row.accessEpoch
+                    }
                 }
             }
             call.respond(pending)
@@ -115,7 +159,9 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             try {
                 val pcm=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
-                        store.payload(call.tenant(),actor,id,slot,System.currentTimeMillis())
+                        val policy=store.destinationPolicy(call.tenant(),id)
+                    if(policy!=null && (policy.second==null || authority.deliveryEpochLocked(call.tenant(),policy.first)!=policy.second)) throw TenantDenied()
+                    store.payload(call.tenant(),actor,id,slot,System.currentTimeMillis())
                     }
                 }
                 if(pcm==null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(pcm,ContentType.Application.OctetStream)
@@ -127,6 +173,8 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             require(hash.matches(Regex("[0-9a-f]{64}")))
             val ok=withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    val policy=store.destinationPolicy(call.tenant(),id)
+                    if(policy!=null && (policy.second==null || authority.deliveryEpochLocked(call.tenant(),policy.first)!=policy.second)) throw TenantDenied()
                     store.acknowledge(call.tenant(),actor,id,slot,hash,System.currentTimeMillis())
                 }
             }
@@ -136,6 +184,8 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             val id=call.messageId(); val slot=call.slot()
             val ok=withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    val policy=store.destinationPolicy(call.tenant(),id)
+                    if(policy!=null && (policy.second==null || authority.deliveryEpochLocked(call.tenant(),policy.first)!=policy.second)) throw TenantDenied()
                     store.listened(call.tenant(),actor,id,slot,System.currentTimeMillis())
                 }
             }

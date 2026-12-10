@@ -8,9 +8,9 @@ import kotlinx.serialization.Serializable
 
 internal data class DeliveryMessage(
     val id: String, val tenantId: String, val senderId: String,
-    val kind: DestinationKind, val destination: String, val createdAt: Long, val senderName: String? = null,
+    val kind: DestinationKind, val destination: String, val createdAt: Long, val senderName: String? = null, val accessEpoch: Long? = null,
 )
-@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false)
+@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false, val accessEpoch: Long? = null)
 @Serializable internal data class SlotStatus(val slot: String, val deliveredBy: String?, val deliveredAt: Long?, val listenedAt: Long?)
 @Serializable internal data class DeliveryStatus(val id: String, val expiresAt: Long, val slots: List<SlotStatus>)
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
@@ -39,13 +39,17 @@ internal class DeliveryStore(
                 id TEXT PRIMARY KEY, tenant TEXT NOT NULL, sender TEXT NOT NULL,
                 kind TEXT NOT NULL, destination TEXT NOT NULL, created INTEGER NOT NULL,
                 accepted INTEGER NOT NULL, expires INTEGER NOT NULL, sha TEXT NOT NULL,
-                bytes INTEGER NOT NULL, pcm BLOB, sender_name TEXT)""")
+                bytes INTEGER NOT NULL, pcm BLOB, sender_name TEXT, access_epoch INTEGER)""")
             val hasSenderName = s.executeQuery("PRAGMA table_info(messages)").use { r ->
                 var found = false
                 while (r.next()) if (r.getString("name") == "sender_name") found = true
                 found
             }
             if (!hasSenderName) s.execute("ALTER TABLE messages ADD COLUMN sender_name TEXT")
+            fun hasColumn(table: String, column: String): Boolean = s.executeQuery("PRAGMA table_info($table)").use { r ->
+                var found=false; while(r.next()) if(r.getString("name")==column) found=true; found
+            }
+            if(!hasColumn("messages","access_epoch")) s.execute("ALTER TABLE messages ADD COLUMN access_epoch INTEGER")
             s.execute("""CREATE TABLE IF NOT EXISTS slots(
                 message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
                 slot TEXT NOT NULL, delivered_by TEXT, delivered_at INTEGER, listened_at INTEGER,
@@ -59,7 +63,8 @@ internal class DeliveryStore(
                 session TEXT PRIMARY KEY, tenant TEXT NOT NULL, channel INTEGER NOT NULL,
                 device TEXT NOT NULL, nickname TEXT NOT NULL, receive_only INTEGER NOT NULL,
                 ignore_same_name INTEGER NOT NULL, joined INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-                left_at INTEGER, withdrawn_at INTEGER)""")
+                left_at INTEGER, withdrawn_at INTEGER, access_epoch INTEGER)""")
+            if(!hasColumn("group_presence","access_epoch")) s.execute("ALTER TABLE group_presence ADD COLUMN access_epoch INTEGER")
             s.execute("CREATE INDEX IF NOT EXISTS group_presence_lookup ON group_presence(tenant,channel,joined)")
             // Open rows left by a process crash get grace only from their last durable heartbeat.
             s.execute("UPDATE group_presence SET left_at=last_seen WHERE left_at IS NULL")
@@ -95,11 +100,11 @@ internal class DeliveryStore(
             if (existing != null) return@transaction existing
             val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE pcm IS NOT NULL").use { r -> r.next(); r.getLong(1) } }
             if (pcm.size.toLong() > maxBytes - used) return@transaction AcceptResult.QUOTA_EXCEEDED
-            db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
+            db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name,access_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
                 q.setString(1,message.id); q.setString(2,message.tenantId); q.setString(3,message.senderId)
                 q.setString(4,message.kind.name); q.setString(5,message.destination); q.setLong(6,message.createdAt)
                 q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
-                q.setBytes(11,pcm); q.setString(12,message.senderName); q.executeUpdate()
+                q.setBytes(11,pcm); q.setString(12,message.senderName); if(message.accessEpoch==null) q.setNull(13,java.sql.Types.BIGINT) else q.setLong(13,message.accessEpoch); q.executeUpdate()
             }
             for (slot in slots) {
                 db.prepareStatement("INSERT INTO slots(message,slot) VALUES(?,?)").use { q ->
@@ -116,13 +121,13 @@ internal class DeliveryStore(
 
     @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50): List<PendingDelivery> =
         db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind,m.sender_name,
-            EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL)
+            CASE WHEN m.kind='DIRECT' THEN EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL) ELSE 0 END,m.access_epoch
             FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
             ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
             q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setInt(4,limit.coerceIn(1,100))
-            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10))) } }
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10),r.getLong(11).let { if(r.wasNull()) null else it })) } }
         }
 
     @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
@@ -160,15 +165,15 @@ internal class DeliveryStore(
      * invalidates grace on the previous primary channel, without touching separate Multi-RX.
      */
     @Synchronized fun presenceJoin(session: String, tenant: String, channel: Int, device: String,
-        nickname: String, receiveOnly: Boolean, ignoreSameName: Boolean, now: Long) = transaction {
+        nickname: String, receiveOnly: Boolean, ignoreSameName: Boolean, now: Long, accessEpoch: Long? = null) = transaction {
         if(!receiveOnly) db.prepareStatement("""UPDATE group_presence SET withdrawn_at=?
             WHERE device=? AND receive_only=0 AND withdrawn_at IS NULL AND (tenant<>? OR channel<>?)""").use { q ->
             q.setLong(1,now);q.setString(2,device);q.setString(3,tenant);q.setInt(4,channel);q.executeUpdate()
         }
         db.prepareStatement("""INSERT INTO group_presence(session,tenant,channel,device,nickname,receive_only,
-            ignore_same_name,joined,last_seen) VALUES(?,?,?,?,?,?,?,?,?)""").use { q ->
+            ignore_same_name,joined,last_seen,access_epoch) VALUES(?,?,?,?,?,?,?,?,?,?)""").use { q ->
             q.setString(1,session);q.setString(2,tenant);q.setInt(3,channel);q.setString(4,device);q.setString(5,nickname)
-            q.setBoolean(6,receiveOnly);q.setBoolean(7,ignoreSameName);q.setLong(8,now);q.setLong(9,now);q.executeUpdate()
+            q.setBoolean(6,receiveOnly);q.setBoolean(7,ignoreSameName);q.setLong(8,now);q.setLong(9,now);if(accessEpoch==null) q.setNull(10,java.sql.Types.BIGINT) else q.setLong(10,accessEpoch);q.executeUpdate()
         }
         Unit
     }
@@ -201,12 +206,12 @@ internal class DeliveryStore(
     /** Historical recipient lookup, not current socket presence. Authorization/PIN checks
      * at acceptance and download remain the responsibility of the eventual group API.
      */
-    @Synchronized fun groupPresenceAt(tenant: String, channel: Int, at: Long, graceMs: Long): List<RadioDevice> {
+    @Synchronized fun groupPresenceAt(tenant: String, channel: Int, at: Long, graceMs: Long, accessEpoch: Long? = null): List<RadioDevice> {
         require(at>=0 && graceMs>=0)
         return db.prepareStatement("""SELECT device,nickname,ignore_same_name,left_at FROM group_presence
             WHERE tenant=? AND channel=? AND joined<=? AND (withdrawn_at IS NULL OR withdrawn_at>?)
-            AND (left_at IS NULL OR left_at>=?) ORDER BY joined DESC""").use { q ->
-            q.setString(1,tenant);q.setInt(2,channel);q.setLong(3,at);q.setLong(4,at);q.setLong(5,(at-graceMs).coerceAtLeast(0))
+            AND (left_at IS NULL OR left_at>=?) AND (? IS NULL OR access_epoch=?) ORDER BY joined DESC""").use { q ->
+            q.setString(1,tenant);q.setInt(2,channel);q.setLong(3,at);q.setLong(4,at);q.setLong(5,(at-graceMs).coerceAtLeast(0)); if(accessEpoch==null) {q.setNull(6,java.sql.Types.BIGINT);q.setNull(7,java.sql.Types.BIGINT)} else {q.setLong(6,accessEpoch);q.setLong(7,accessEpoch)}
             q.executeQuery().use { r -> buildList {
                 while(r.next()) {
                     val left = r.getLong(4).let { if(r.wasNull()) null else it }
@@ -215,6 +220,26 @@ internal class DeliveryStore(
             }.distinctBy { it.id } }
         }
     }
+
+    /** Sender must have previously been admitted as a primary radio under the current PIN policy.
+     * No receiver grace limit for the sender; an explicit withdrawal or retune ends eligibility.
+     */
+    @Synchronized fun senderTunedAt(tenant: String, channel: Int, device: String, at: Long, epoch: Long): Boolean =
+        db.prepareStatement("""SELECT 1 FROM group_presence WHERE tenant=? AND channel=? AND device=?
+            AND receive_only=0 AND access_epoch=? AND joined<=? AND (withdrawn_at IS NULL OR withdrawn_at>?) LIMIT 1""").use { q ->
+            q.setString(1,tenant);q.setInt(2,channel);q.setString(3,device);q.setLong(4,epoch);q.setLong(5,at);q.setLong(6,at)
+            q.executeQuery().use { it.next() }
+        }
+
+    @Synchronized fun destinationPolicy(tenant: String, id: String): Pair<Int,Long?>? =
+        db.prepareStatement("SELECT destination,access_epoch FROM messages WHERE tenant=? AND id=? AND kind='GROUP'").use { q ->
+            q.setString(1,tenant);q.setString(2,id)
+            q.executeQuery().use { r -> if(r.next()) {
+                val channel=r.getString(1).toInt()
+                val epoch=r.getLong(2).let { if(r.wasNull()) null else it }
+                channel to epoch
+            } else null }
+        }
 
     @Synchronized fun prunePresence(before: Long): Int =
         db.prepareStatement("DELETE FROM group_presence WHERE left_at IS NOT NULL AND left_at<?").use { q ->

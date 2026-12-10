@@ -24,7 +24,7 @@ import javax.crypto.spec.PBEKeySpec
 // null keeps the verifier, empty string removes it, four digits replace it.
 @Serializable data class ChannelEdit(val id: Int, val name: String, val enabled: Boolean, val pin: String? = null)
 @Serializable data class ChannelUpdate(val revision: Long, val channels: List<ChannelEdit>)
-@Serializable private data class StoredChannel(val id: Int, val name: String = "", val enabled: Boolean = true, val verifier: String = "")
+@Serializable private data class StoredChannel(val id: Int, val name: String = "", val enabled: Boolean = true, val verifier: String = "", val accessEpoch: Long = 0)
 @Serializable private data class StoredDirectory(val revision: Long = 0, val channels: List<StoredChannel> = emptyList())
 
 internal fun secretEquals(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
@@ -52,6 +52,10 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         entry(id).let { ChannelInfo(id, it.name, it.enabled, it.verifier.isNotEmpty()) }
     })
     suspend fun catalog() = lock.withLock { catalogLocked() }
+    /** Changes only when admission policy changes, not when a channel is renamed. */
+    internal suspend fun deliveryEpoch(id: Int): Long? = lock.withLock {
+        entry(id).takeIf { id in config.channelRange && it.enabled }?.accessEpoch
+    }
     suspend fun presence(channelPins: Map<Int, String> = emptyMap()): PresenceCatalog = lock.withLock {
         PresenceCatalog(registry.presence().filter { (id, _) -> entry(id).enabled }.map { (id, names) ->
             val verifier = entry(id).verifier
@@ -127,7 +131,8 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
                 else -> verifier(edit.pin)
             }
             if (old.enabled != edit.enabled || old.verifier != hash) revoke += edit.id
-            rows[edit.id] = StoredChannel(edit.id, edit.name.trim(), edit.enabled, hash)
+            rows[edit.id] = StoredChannel(edit.id, edit.name.trim(), edit.enabled, hash,
+                if(edit.id in revoke) data.revision+1 else old.accessEpoch)
         }
         val next = StoredDirectory(data.revision + 1, rows.values.sortedBy { it.id })
         Files.createDirectories(target.parent)

@@ -431,7 +431,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     /** Execute a bounded delivery transaction under the same authority lock as revocation.
      * Only radio credentials are accepted. No network I/O in the callback.
      */
-    suspend fun <T> deliveryAuthorized(token: String, id: String, block: (String, List<RadioDevice>) -> T): T = lock.withLock {
+    suspend fun <T> deliveryAuthorized(token: String, id: String, block: suspend (String, List<RadioDevice>) -> T): T = lock.withLock {
         val a = actor(token)
         if (a == "super") throw TenantDenied()
         membership(a, id)
@@ -445,6 +445,9 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         block(a, devices)
     }
+
+    /** Called only inside deliveryAuthorized, which already owns the tenant mutex. */
+    internal suspend fun deliveryEpochLocked(id: String, channel: Int): Long? = space(id).directory.deliveryEpoch(channel)
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
         membership(actor(token), id); space(id).directory.catalog()
@@ -464,11 +467,12 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (live.values.any { it.device == a && it.tenant == id && it.channel == channel }) return@withLock "device_already_connected"
         val s = space(id)
         session.archiveDeviceId = a
+        val deliveryEpoch = if(delivery!=null) s.directory.deliveryEpoch(channel) else null
         s.directory.admit(channel, pin) {
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
             if (p != null) {
                 live[session.id] = Live(id, a, channel, session)
-                if(a!="super") notePresence { it.presenceJoin(session.id,id,channel,a,session.name,session.receiveOnly,session.ignoreSameName,clock()) }
+                if(a!="super") notePresence { it.presenceJoin(session.id,id,channel,a,session.name,session.receiveOnly,session.ignoreSameName,clock(),deliveryEpoch) }
             }
             joined(p)
         }
