@@ -58,7 +58,7 @@ internal class TenantConflict : IllegalStateException()
 /** Single authority lock: membership checks, admission, revocation and durable mutations serialize.
  * No token or invite code is persisted in clear text. Channel state is scoped to an immutable UUID.
  */
-internal class TenantStore(private val config: ServerConfig, private val archive: ArchiveService? = null, private val clock: () -> Long = System::currentTimeMillis, private val delivery: DeliveryStore? = null) {
+internal class TenantStore(private val config: ServerConfig, private val archive: ArchiveService? = null, private val delivery: DeliveryStore? = null, private val clock: () -> Long = System::currentTimeMillis) {
     private val lock = Mutex()
     private val deliveryLog = LoggerFactory.getLogger("GroupPresence")
     private suspend fun notePresence(block: (DeliveryStore) -> Unit) {

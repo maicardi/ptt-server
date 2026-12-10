@@ -203,12 +203,15 @@ internal class DeliveryStore(
      */
     @Synchronized fun groupPresenceAt(tenant: String, channel: Int, at: Long, graceMs: Long): List<RadioDevice> {
         require(at>=0 && graceMs>=0)
-        return db.prepareStatement("""SELECT device,nickname,ignore_same_name,last_seen FROM group_presence
+        return db.prepareStatement("""SELECT device,nickname,ignore_same_name,left_at FROM group_presence
             WHERE tenant=? AND channel=? AND joined<=? AND (withdrawn_at IS NULL OR withdrawn_at>?)
             AND (left_at IS NULL OR left_at>=?) ORDER BY joined DESC""").use { q ->
             q.setString(1,tenant);q.setInt(2,channel);q.setLong(3,at);q.setLong(4,at);q.setLong(5,(at-graceMs).coerceAtLeast(0))
             q.executeQuery().use { r -> buildList {
-                while(r.next()) add(RadioDevice(r.getString(1),r.getString(2),null,minOf(at,r.getLong(4)),true,r.getBoolean(3)))
+                while(r.next()) {
+                    val left = r.getLong(4).let { if(r.wasNull()) null else it }
+                    add(RadioDevice(r.getString(1),r.getString(2),null,minOf(at,left ?: at),true,r.getBoolean(3)))
+                }
             }.distinctBy { it.id } }
         }
     }
