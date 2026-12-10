@@ -6,6 +6,10 @@ import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.delivery.*
 import io.ktor.client.call.body
 import io.ktor.client.request.*
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.websocket.Frame
+import kotlinx.coroutines.withTimeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.server.testing.testApplication
@@ -104,4 +108,75 @@ class DeliveryRoutesTest {
             }
         } finally { root.toFile().deleteRecursively() }
     }
+    @Test fun groupUsesAdmittedHistoricalDevicesAndCurrentPinPolicy() {
+        val root = Files.createTempDirectory("group-http")
+        val superToken = "c".repeat(64)
+        val base = "/api/v3/tenants/family"
+        try {
+            testApplication {
+                application {
+                    pttModule(testConfig(accessToken="legacy").copy(multiTenantEnabled=true,
+                        tenantDataDir=root.toString(),superAdminToken=superToken,adminPassword="004211",
+                        deliveryEnabled=true,deliveryUsersInformed=true))
+                }
+                val c=createClient { install(WebSockets) }
+                val admin=ProtocolJson.decodeFromString<AdminSession>(c.post("/api/v3/admin/session") {
+                    header(TOKEN_HEADER,superToken);contentType(ContentType.Application.Json);setBody("""{"pin":"004211"}""")
+                }.bodyAsText()).token
+                suspend fun enroll(name:String): ActivatedDevice {
+                    val response=c.post("/api/v3/super/tenants/family/own-radio") {
+                        header(TOKEN_HEADER,superToken);header("X-PTT-Admin-Session",admin)
+                        contentType(ContentType.Application.Json);setBody("""{"name":"$name"}""")
+                    }
+                    assertEquals(200,response.status.value)
+                    return ProtocolJson.decodeFromString(response.bodyAsText())
+                }
+                val sender=enroll("Giulia")
+                val recipient=enroll("Marco")
+                val stranger=enroll("Other")
+                // Record authenticated channel admissions via the production WebSocket route.
+                suspend fun tune(device:ActivatedDevice,name:String,body:suspend ()->Unit) {
+                    c.webSocket(urlString="$base/channel/1?name=$name&v=1",request={ header(TOKEN_HEADER,device.token) }) {
+                        withTimeout(5000) { assertIs<Frame.Text>(incoming.receive()) }
+                        body()
+                    }
+                }
+                val pcm=ByteArray(1280){7}
+                val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
+                val id=UUID.randomUUID().toString()
+                var created=0L
+                tune(sender,"Giulia") {
+                    tune(recipient,"Marco") { created=System.currentTimeMillis() }
+                }
+                suspend fun upload(device:ActivatedDevice,id:String)=c.put("$base/delivery/group/1/$id") {
+                    header(TOKEN_HEADER,device.token);header("X-PTT-Created-Ms",created)
+                    header("X-PTT-SHA256",hash);contentType(ContentType.Application.OctetStream);setBody(pcm)
+                }
+                assertEquals(403,upload(stranger,UUID.randomUUID().toString()).status.value)
+                assertEquals(200,upload(sender,id).status.value)
+                assertEquals(200,upload(sender,id).status.value)
+                suspend fun pending(device:ActivatedDevice)=ProtocolJson.decodeFromString<List<PendingDelivery>>(
+                    c.get("$base/delivery/pending"){ header(TOKEN_HEADER,device.token) }.bodyAsText())
+                assertTrue(pending(stranger).isEmpty())
+                val row=pending(recipient).single()
+                assertEquals("GROUP",row.kind)
+                assertEquals("1",row.destination)
+                assertEquals("device:"+recipient.deviceId,row.slot)
+                assertContentEquals(pcm,c.get("$base/delivery/messages/$id/${row.slot}/audio"){header(TOKEN_HEADER,recipient.token)}.body<ByteArray>())
+                // PIN-policy change must make the old protected delivery inaccessible, even
+                // though the recipient still has a valid tenant credential.
+                val catalog=ProtocolJson.decodeFromString<ChannelCatalog>(c.get("$base/channels"){ header(TOKEN_HEADER,superToken) }.bodyAsText())
+                val edited=c.put("$base/channels") {
+                    header(TOKEN_HEADER,superToken);header("X-PTT-Admin-Session",admin)
+                    contentType(ContentType.Application.Json)
+                    setBody(ProtocolJson.encodeToString(ChannelUpdate.serializer(),ChannelUpdate(catalog.revision,listOf(ChannelEdit(1,"Protected",true,"1234")))))
+                }
+                assertEquals(200,edited.status.value)
+                assertTrue(pending(recipient).isEmpty())
+                assertEquals(403,c.get("$base/delivery/messages/$id/${row.slot}/audio"){header(TOKEN_HEADER,recipient.token)}.status.value)
+                assertEquals(403,upload(sender,UUID.randomUUID().toString()).status.value)
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
 }
