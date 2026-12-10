@@ -1,0 +1,149 @@
+package com.github.devapro.pttdroid.server.delivery
+
+import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.routing.TenantStore
+import com.github.devapro.pttdroid.server.routing.TenantDenied
+import com.github.devapro.pttdroid.server.routing.TOKEN_HEADER
+import io.ktor.http.*
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import io.ktor.utils.io.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.serialization.Serializable
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+@Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean)
+@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = false, val maxSeconds: Int, val retentionDays: Int)
+@Serializable private data class UploadAck(val id: String, val sha256: String)
+private class BodyTooLarge : IllegalArgumentException()
+
+private suspend fun ApplicationCall.deliveryChecked(block: suspend () -> Unit) {
+    response.header("Cache-Control", "no-store")
+    try { block() }
+    catch (_: TenantDenied) { respond(HttpStatusCode.Forbidden) }
+    catch (_: BodyTooLarge) { respond(HttpStatusCode.PayloadTooLarge) }
+    catch (_: TimeoutCancellationException) { respond(HttpStatusCode.RequestTimeout) }
+    catch (_: IllegalArgumentException) { respond(HttpStatusCode.BadRequest) }
+}
+
+private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeout(30_000) {
+    val channel = receiveChannel()
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val n = channel.readAvailable(buffer,0,buffer.size)
+        if(n < 0) break
+        if(n == 0) continue
+        if(n > max - out.size()) throw BodyTooLarge()
+        out.write(buffer,0,n)
+    }
+    out.toByteArray().also { require(it.isNotEmpty() && it.size % 2 == 0) }
+}
+
+/** Development API: direct store-and-forward only. Group and live integration are not advertised. */
+internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, store: DeliveryStore) {
+    val permits = Semaphore(2)
+    fun ApplicationCall.token() = request.headers[TOKEN_HEADER].orEmpty()
+    fun ApplicationCall.tenant() = parameters["tenantId"].orEmpty()
+    fun ApplicationCall.messageId() = parameters["messageId"].orEmpty().also { require(UUID.fromString(it).toString()==it) }
+    fun ApplicationCall.slot() = parameters["slot"].orEmpty().also { require(it in setOf("MOBILE","DESKTOP")) }
+
+    route("/delivery") {
+        get("/capabilities") { call.deliveryChecked {
+            authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
+            call.respond(DeliveryCapabilities(maxSeconds=config.deliveryMaxSeconds, retentionDays=config.deliveryRetentionDays))
+        } }
+        get("/contacts") { call.deliveryChecked {
+            val contacts = authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
+                devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
+                    DirectContact(group.first().nickname,group.any { it.deviceClass==DeviceClass.MOBILE },group.any { it.deviceClass==DeviceClass.DESKTOP })
+                }.sortedBy { RecipientPolicy.normalize(it.nickname) }
+            }
+            call.respond(contacts)
+        } }
+        put("/direct/{messageId}") { call.deliveryChecked {
+            val id=call.messageId()
+            val dest=RecipientPolicy.normalize(call.request.headers["X-PTT-Recipient"].orEmpty())
+            require(dest.length in 1..32 && dest.none { it.isISOControl() })
+            val created=call.request.headers["X-PTT-Created-Ms"]?.toLongOrNull() ?: throw IllegalArgumentException()
+            val expected=call.request.headers["X-PTT-SHA256"].orEmpty()
+            require(expected.matches(Regex("[0-9a-f]{64}")))
+            authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
+            if (!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            try {
+                val pcm=call.boundedPcm(config.deliveryMaxSeconds*32000)
+                val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
+                require(hash==expected)
+                val result=withContext(Dispatchers.IO) {
+                    authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
+                        val now=System.currentTimeMillis()
+                        require(created>=0 && created<=now+300000)
+                        val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created)
+                        val slots=RecipientPolicy.direct(devices,actor,dest)
+                        // A retry must still ACK if the original snapshot exists, even after a nickname change.
+                        if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null) null
+                        else store.accept(message,pcm,slots,now)
+                    }
+                }
+                when(result) {
+                    AcceptResult.ACCEPTED, AcceptResult.ALREADY_ACCEPTED -> call.respond(UploadAck(id,hash))
+                    AcceptResult.CONFLICT -> call.respond(HttpStatusCode.Conflict)
+                    AcceptResult.QUOTA_EXCEEDED -> call.respond(HttpStatusCode.InsufficientStorage)
+                    null -> call.respond(HttpStatusCode.NotFound)
+                }
+            } finally { permits.release() }
+        } }
+        get("/pending") { call.deliveryChecked {
+            val pending=withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    store.pending(call.tenant(),actor,System.currentTimeMillis()).filter { it.kind=="DIRECT" }
+                }
+            }
+            call.respond(pending)
+        } }
+        get("/messages/{messageId}/{slot}/audio") { call.deliveryChecked {
+            val id=call.messageId(); val slot=call.slot()
+            if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            try {
+                val pcm=withContext(Dispatchers.IO) {
+                    authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                        store.payload(call.tenant(),actor,id,slot,System.currentTimeMillis())
+                    }
+                }
+                if(pcm==null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(pcm,ContentType.Application.OctetStream)
+            } finally { permits.release() }
+        } }
+        post("/messages/{messageId}/{slot}/ack") { call.deliveryChecked {
+            val id=call.messageId(); val slot=call.slot()
+            val hash=call.request.headers["X-PTT-SHA256"].orEmpty()
+            require(hash.matches(Regex("[0-9a-f]{64}")))
+            val ok=withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    store.acknowledge(call.tenant(),actor,id,slot,hash,System.currentTimeMillis())
+                }
+            }
+            call.respond(if(ok) HttpStatusCode.NoContent else HttpStatusCode.Conflict)
+        } }
+        post("/messages/{messageId}/{slot}/listened") { call.deliveryChecked {
+            val id=call.messageId(); val slot=call.slot()
+            val ok=withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    store.listened(call.tenant(),actor,id,slot,System.currentTimeMillis())
+                }
+            }
+            call.respond(if(ok) HttpStatusCode.NoContent else HttpStatusCode.Conflict)
+        } }
+        get("/sent/{messageId}") { call.deliveryChecked {
+            val id=call.messageId()
+            val status=withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ -> store.status(call.tenant(),actor,id) }
+            }
+            if(status==null) call.respond(HttpStatusCode.NotFound) else call.respond(status)
+        } }
+    }
+}

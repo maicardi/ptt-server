@@ -3,6 +3,10 @@ package com.github.devapro.pttdroid.server.plugins
 import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.archive.ArchiveService
 import io.ktor.server.application.ApplicationStopped
+import com.github.devapro.pttdroid.server.delivery.DeliveryStore
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.coroutines.*
 import io.ktor.server.plugins.partialcontent.PartialContent
 import io.ktor.server.routing.get
 import io.ktor.server.response.header
@@ -75,13 +79,29 @@ fun Application.pttModule(
         install(PartialContent)
         monitor.subscribe(ApplicationStopped) { archive.close() }
     }
+    val delivery = if (config.multiTenantEnabled && config.deliveryEnabled && config.deliveryUsersInformed) {
+        val root = Path.of(config.tenantDataDir).toAbsolutePath()
+        Files.createDirectories(root)
+        DeliveryStore(root.resolve("delivery.db"), config.deliveryMaxBytes,
+            config.deliveryRetentionDays * 86400000L, config.deliveryMaxSeconds * 1000L)
+    } else null
+    if (delivery != null) {
+        val cleanup = launch(Dispatchers.IO) {
+            while (isActive) {
+                try { delivery.expireAudio(System.currentTimeMillis()) }
+                catch (e: Exception) { log.error("Delivery expiry failed", e) }
+                delay(60_000)
+            }
+        }
+        monitor.subscribe(ApplicationStopped) { cleanup.cancel(); delivery.close() }
+    }
     routing {
         if (config.multiTenantEnabled) {
             get("/archive/recording-status") {
                 call.response.header("Cache-Control", "no-store")
                 call.respondText("{\"recordingEnabled\":" + (archive != null) + "}", ContentType.Application.Json)
             }
-            tenantRoutes(config, archive)
+            tenantRoutes(config, archive, delivery)
         } else channelRoutes(config, registry)
     }
 }

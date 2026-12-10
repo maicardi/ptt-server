@@ -4,12 +4,15 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.sql.DriverManager
 import java.util.UUID
+import kotlinx.serialization.Serializable
 
 internal data class DeliveryMessage(
     val id: String, val tenantId: String, val senderId: String,
     val kind: DestinationKind, val destination: String, val createdAt: Long,
 )
-internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int)
+@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String)
+@Serializable internal data class SlotStatus(val slot: String, val deliveredBy: String?, val deliveredAt: Long?, val listenedAt: Long?)
+@Serializable internal data class DeliveryStatus(val id: String, val expiresAt: Long, val slots: List<SlotStatus>)
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
 
 /**
@@ -98,12 +101,12 @@ internal class DeliveryStore(
     }
 
     @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50): List<PendingDelivery> =
-        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes FROM messages m
+        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
             ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
             q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setInt(4,limit.coerceIn(1,100))
-            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5))) } }
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8))) } }
         }
 
     @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
@@ -136,6 +139,24 @@ internal class DeliveryStore(
             q.setLong(1,now); q.setString(2,id); q.setString(3,slot); q.setString(4,device); q.setString(5,id); q.setString(6,tenant)
             q.executeUpdate()==1
         }
+
+    @Synchronized fun status(tenant: String, sender: String, id: String): DeliveryStatus? {
+        val expires = db.prepareStatement("SELECT expires FROM messages WHERE tenant=? AND sender=? AND id=?").use { q ->
+            q.setString(1,tenant); q.setString(2,sender); q.setString(3,id)
+            q.executeQuery().use { r -> if(r.next()) r.getLong(1) else null }
+        } ?: return null
+        val rows = db.prepareStatement("SELECT slot,delivered_by,delivered_at,listened_at FROM slots WHERE message=? ORDER BY slot").use { q ->
+            q.setString(1,id)
+            q.executeQuery().use { r -> buildList {
+                while(r.next()) {
+                    val delivered = r.getLong(3).let { if(r.wasNull()) null else it }
+                    val listened = r.getLong(4).let { if(r.wasNull()) null else it }
+                    add(SlotStatus(r.getString(1),r.getString(2),delivered,listened))
+                }
+            } }
+        }
+        return DeliveryStatus(id,expires,rows)
+    }
 
     /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
     @Synchronized fun expireAudio(now: Long): Int =

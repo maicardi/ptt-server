@@ -2,6 +2,8 @@ package com.github.devapro.pttdroid.server.routing
 
 import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.archive.ArchiveService
+import com.github.devapro.pttdroid.server.delivery.DeviceClass
+import com.github.devapro.pttdroid.server.delivery.RadioDevice
 import com.github.devapro.pttdroid.server.domain.ChannelRegistry
 import com.github.devapro.pttdroid.server.domain.PttChannel
 import com.github.devapro.pttdroid.server.domain.PttSession
@@ -409,6 +411,24 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         admin(token, session, id)
         data.audit.filter { it.tenantId == id }
     }
+    /** Execute a bounded delivery transaction under the same authority lock as revocation.
+     * Only radio credentials are accepted. No network I/O in the callback.
+     */
+    suspend fun <T> deliveryAuthorized(token: String, id: String, block: (String, List<RadioDevice>) -> T): T = lock.withLock {
+        val a = actor(token)
+        if (a == "super") throw TenantDenied()
+        membership(a, id)
+        val devices = data.devices.filter { d -> d.memberships.any { it.tenantId == id } }.map { d ->
+            val kind = when (d.description?.platform) {
+                "Android", "iOS" -> DeviceClass.MOBILE
+                "Linux", "Windows", "macOS", "Desktop" -> DeviceClass.DESKTOP
+                else -> null
+            }
+            RadioDevice(d.id, d.name, kind, clock(), live.values.any { it.device == d.id && it.tenant == id })
+        }
+        block(a, devices)
+    }
+
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
         membership(actor(token), id); space(id).directory.catalog()
     }

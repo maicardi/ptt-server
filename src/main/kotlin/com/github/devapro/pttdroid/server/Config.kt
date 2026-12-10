@@ -30,6 +30,11 @@ data class ServerConfig(
     val archiveDataDir: String = "/app/archive",
     val archiveMaxBytes: Long = 50_000_000_000L,
     val archiveMinFreeBytes: Long = 2_000_000_000L,
+    val deliveryEnabled: Boolean = false,
+    val deliveryUsersInformed: Boolean = false,
+    val deliveryMaxBytes: Long = 5_000_000_000L,
+    val deliveryMaxSeconds: Int = 300,
+    val deliveryRetentionDays: Int = 7,
 ) {
     val channelRange: IntRange get() = 1..maxChannel
 
@@ -86,6 +91,11 @@ data class ServerConfig(
             archiveDataDir = env("PTT_ARCHIVE_DATA_DIR") ?: "/app/archive",
             archiveMaxBytes = (env("PTT_ARCHIVE_MAX_SIZE_GB")?.toLongOrNull()?.takeIf { it in 1..10000 } ?: 50L) * 1_000_000_000L,
             archiveMinFreeBytes = (env("PTT_ARCHIVE_MIN_FREE_GB")?.toLongOrNull()?.takeIf { it in 1..10000 } ?: 2L) * 1_000_000_000L,
+            deliveryEnabled = env("PTT_DELIVERY_ENABLED").toBooleanOr(false),
+            deliveryUsersInformed = env("PTT_DELIVERY_USERS_INFORMED").toBooleanOr(false),
+            deliveryMaxBytes = env("PTT_DELIVERY_MAX_MB").toIntOr(5000, 100..100000).toLong() * 1_000_000L,
+            deliveryMaxSeconds = env("PTT_DELIVERY_MAX_SECONDS").toIntOr(300, 1..3600),
+            deliveryRetentionDays = env("PTT_DELIVERY_RETENTION_DAYS").toIntOr(7, 1..30),
         )
 
         private fun String?.toIntOr(default: Int, allowed: IntRange): Int {

@@ -3,6 +3,8 @@ package com.github.devapro.pttdroid.server.routing
 import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.archive.ArchiveService
 import com.github.devapro.pttdroid.server.archive.archiveRoutes
+import com.github.devapro.pttdroid.server.delivery.DeliveryStore
+import com.github.devapro.pttdroid.server.delivery.deliveryRoutes
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
 import io.ktor.http.HttpStatusCode
@@ -49,7 +51,7 @@ private suspend fun ApplicationCall.checked(block: suspend () -> Unit) {
 }
 
 /** Exclusive route set: legacy shared-token routes are not installed when this mode is enabled. */
-internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null) {
+internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null, delivery: DeliveryStore? = null) {
     val store = TenantStore(config, archive = archive)
     if (archive != null) archiveRoutes(config, store, archive)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
@@ -95,6 +97,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
             }
         }
         route("/tenants/{tenantId}") {
+            if (delivery != null) deliveryRoutes(config, store, delivery)
             get("/channels") { call.checked { call.respond(store.catalog(call.token(), call.id())) } }
             get("/presence") {
                 call.checked {
