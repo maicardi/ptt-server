@@ -68,7 +68,10 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
         } }
         put("/direct/{messageId}") { call.deliveryChecked {
             val id=call.messageId()
-            val dest=RecipientPolicy.normalize(call.request.headers["X-PTT-Recipient"].orEmpty())
+            val encoded=call.request.headers["X-PTT-Recipient-Encoded"]
+            require(encoded==null || encoded.length<=512)
+            val recipient=if(encoded!=null) java.net.URLDecoder.decode(encoded, Charsets.UTF_8) else call.request.headers["X-PTT-Recipient"].orEmpty()
+            val dest=RecipientPolicy.normalize(recipient)
             require(dest.length in 1..32 && dest.none { it.isISOControl() })
             val created=call.request.headers["X-PTT-Created-Ms"]?.toLongOrNull() ?: throw IllegalArgumentException()
             val expected=call.request.headers["X-PTT-SHA256"].orEmpty()
