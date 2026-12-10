@@ -8,9 +8,9 @@ import kotlinx.serialization.Serializable
 
 internal data class DeliveryMessage(
     val id: String, val tenantId: String, val senderId: String,
-    val kind: DestinationKind, val destination: String, val createdAt: Long,
+    val kind: DestinationKind, val destination: String, val createdAt: Long, val senderName: String? = null,
 )
-@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String)
+@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false)
 @Serializable internal data class SlotStatus(val slot: String, val deliveredBy: String?, val deliveredAt: Long?, val listenedAt: Long?)
 @Serializable internal data class DeliveryStatus(val id: String, val expiresAt: Long, val slots: List<SlotStatus>)
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
@@ -39,7 +39,13 @@ internal class DeliveryStore(
                 id TEXT PRIMARY KEY, tenant TEXT NOT NULL, sender TEXT NOT NULL,
                 kind TEXT NOT NULL, destination TEXT NOT NULL, created INTEGER NOT NULL,
                 accepted INTEGER NOT NULL, expires INTEGER NOT NULL, sha TEXT NOT NULL,
-                bytes INTEGER NOT NULL, pcm BLOB)""")
+                bytes INTEGER NOT NULL, pcm BLOB, sender_name TEXT)""")
+            val hasSenderName = s.executeQuery("PRAGMA table_info(messages)").use { r ->
+                var found = false
+                while (r.next()) if (r.getString("name") == "sender_name") found = true
+                found
+            }
+            if (!hasSenderName) s.execute("ALTER TABLE messages ADD COLUMN sender_name TEXT")
             s.execute("""CREATE TABLE IF NOT EXISTS slots(
                 message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
                 slot TEXT NOT NULL, delivered_by TEXT, delivered_at INTEGER, listened_at INTEGER,
@@ -81,11 +87,11 @@ internal class DeliveryStore(
             if (existing != null) return@transaction existing
             val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE pcm IS NOT NULL").use { r -> r.next(); r.getLong(1) } }
             if (pcm.size.toLong() > maxBytes - used) return@transaction AcceptResult.QUOTA_EXCEEDED
-            db.prepareStatement("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?)").use { q ->
+            db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
                 q.setString(1,message.id); q.setString(2,message.tenantId); q.setString(3,message.senderId)
                 q.setString(4,message.kind.name); q.setString(5,message.destination); q.setLong(6,message.createdAt)
                 q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
-                q.setBytes(11,pcm); q.executeUpdate()
+                q.setBytes(11,pcm); q.setString(12,message.senderName); q.executeUpdate()
             }
             for (slot in slots) {
                 db.prepareStatement("INSERT INTO slots(message,slot) VALUES(?,?)").use { q ->
@@ -101,12 +107,14 @@ internal class DeliveryStore(
     }
 
     @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50): List<PendingDelivery> =
-        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind FROM messages m
+        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind,m.sender_name,
+            EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL)
+            FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
             ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
             q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setInt(4,limit.coerceIn(1,100))
-            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8))) } }
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10))) } }
         }
 
     @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
