@@ -27,6 +27,8 @@ class PttSession(
 ) {
     // Assigned by the authorized tenant admission, never by a client-supplied name.
     internal var archiveDeviceId: String = ""
+    internal var reliableGroupRequested: Boolean = false
+    internal var reliableGroup: Boolean = false
     private val outbound = Channel<Frame>(
         capacity = queueCapacity,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,

@@ -28,6 +28,8 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
     private var floorHolderId: String? = null
     private var floorEncoding = "pcm16le"
     private var streamId = 0
+    private var deliveryId: String? = null
+    private var deliveryStartedAtMs: Long? = null
     private val log = LoggerFactory.getLogger("PttAudio")
     private var burstStart = 0L
     private var burstBytes = 0L
@@ -41,6 +43,8 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
         if (floorHolderId == null) return
         capture?.finish(reason)
         capture = null
+        deliveryId=null
+        deliveryStartedAtMs=null
         val elapsed = (System.nanoTime() - burstStart).coerceAtLeast(0L) / 1e9
         val audioSeconds = burstPcmBytes / 32000.0
         val kbps = if (audioSeconds > 0) burstBytes * 8 / audioSeconds / 1000 else 0.0
@@ -91,7 +95,12 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
         val holder = floorHolderId
         when (holder) {
             null -> {
-                floorEncoding = nextEncoding()
+                // Reliable live bursts use PCM so the receiver can prove byte-for-byte
+                // completeness against the deferred canonical recording. Legacy/ordinary TX
+                // keeps its previous negotiated codec.
+                floorEncoding = if(requester.reliableGroup) "pcm16le" else nextEncoding()
+                deliveryId = if(requester.reliableGroup) java.util.UUID.randomUUID().toString() else null
+                deliveryStartedAtMs = deliveryId?.let { System.currentTimeMillis() }
                 streamId++
                 floorHolderId = sessionId
                 burstStart = System.nanoTime()
@@ -216,6 +225,8 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
             isSelf = holderId != null && holderId == recipientId,
             encoding = if (holderId == null) nextEncoding() else floorEncoding,
             streamId = streamId,
+            deliveryId = deliveryId,
+            deliveryStartedAtMs = deliveryStartedAtMs,
         )
     }
 

@@ -467,6 +467,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (live.values.any { it.device == a && it.tenant == id && it.channel == channel }) return@withLock "device_already_connected"
         val s = space(id)
         session.archiveDeviceId = a
+        session.reliableGroup = delivery!=null && a!="super" && session.reliableGroupRequested && !session.receiveOnly
         val deliveryEpoch = if(delivery!=null) s.directory.deliveryEpoch(channel) else null
         s.directory.admit(channel, pin) {
             // Welcome is enqueued by tryJoinChannel. Take the admission timestamp before

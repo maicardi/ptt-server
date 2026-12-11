@@ -70,6 +70,8 @@ data class Floor(
     val isSelf: Boolean = false,
     val encoding: String = "pcm16le",
     val streamId: Int = 0,
+    val deliveryId: String? = null,
+    val deliveryStartedAtMs: Long? = null,
 ) : ServerMessage
 
 @Serializable

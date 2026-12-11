@@ -166,6 +166,8 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         receiveOnly = config.multiTenantEnabled && call.request.headers["X-PTT-Receive-Only"] == "1",
     )
 
+    session.reliableGroupRequested = call.request.headers["X-PTT-Reliable-Group"] == "1"
+
     // One writer coroutine per session. Nothing else ever touches this socket's outgoing
     // side, so a stalled or failed write is contained to this session alone.
     val writer = launch {
