@@ -9,6 +9,8 @@ import io.ktor.client.request.*
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import kotlinx.coroutines.withTimeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
@@ -177,6 +179,100 @@ class DeliveryRoutesTest {
                 assertEquals(403,upload(sender,UUID.randomUUID().toString()).status.value)
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun liveDirectAndCanonicalUploadShareIdentityAndRequireIndependentDurableAcks() {
+        val root=Files.createTempDirectory("live-direct-http")
+        val superToken="d".repeat(64)
+        val base="/api/v3/tenants/family/delivery"
+        try {
+            testApplication {
+                application {
+                    pttModule(testConfig(accessToken="legacy").copy(multiTenantEnabled=true,
+                        tenantDataDir=root.toString(),superAdminToken=superToken,adminPassword="004211",
+                        deliveryEnabled=true,deliveryUsersInformed=true))
+                }
+                val c=createClient {install(WebSockets)}
+                val admin=ProtocolJson.decodeFromString<AdminSession>(c.post("/api/v3/admin/session") {
+                    header(TOKEN_HEADER,superToken);contentType(ContentType.Application.Json);setBody("""{"pin":"004211"}""")
+                }.bodyAsText()).token
+                suspend fun enroll(name:String,platform:String):ActivatedDevice {
+                    val response=c.post("/api/v3/super/tenants/family/own-radio") {
+                        header(TOKEN_HEADER,superToken);header("X-PTT-Admin-Session",admin)
+                        contentType(ContentType.Application.Json);setBody("""{"name":"$name"}""")
+                    }
+                    assertEquals(200,response.status.value)
+                    val d=ProtocolJson.decodeFromString<ActivatedDevice>(response.bodyAsText())
+                    assertEquals(204,c.put("/api/v3/device/description") {
+                        header(TOKEN_HEADER,d.token);contentType(ContentType.Application.Json)
+                        setBody("""{"platform":"$platform"}""")
+                    }.status.value)
+                    return d
+                }
+                val sender=enroll("Giulia","Android")
+                val mobile=enroll("Marco","Android")
+                val otherMobile=enroll("Marco","Android")
+                val desktop=enroll("Marco","Linux")
+                val id=UUID.randomUUID().toString()
+                val created=System.currentTimeMillis()
+                val first=ByteArray(1280){42}
+                val full=first+ByteArray(1280){17}
+                val sha=MessageDigest.getInstance("SHA-256").digest(full).joinToString(""){"%02x".format(it.toInt() and 255)}
+                suspend fun DefaultClientWebSocketSession.packet():DirectLivePacket = withTimeout(5000) {
+                    ProtocolJson.decodeFromString<DirectLivePacket>(assertIs<Frame.Text>(incoming.receive()).readText())
+                }
+                suspend fun DefaultClientWebSocketSession.emit(p:DirectLivePacket) {
+                    outgoing.send(Frame.Text(ProtocolJson.encodeToString(DirectLivePacket.serializer(),p)))
+                }
+                suspend fun pending(d:ActivatedDevice)=ProtocolJson.decodeFromString<List<PendingDelivery>>(
+                    c.get("$base/pending"){header(TOKEN_HEADER,d.token)}.bodyAsText())
+                suspend fun status()=ProtocolJson.decodeFromString<DeliveryStatus>(
+                    c.get("$base/sent/$id"){header(TOKEN_HEADER,sender.token)}.bodyAsText())
+                c.webSocket(urlString="$base/live",request={header(TOKEN_HEADER,mobile.token)}) {
+                    val rx=this
+                    assertEquals("ready",rx.packet().type)
+                    c.webSocket(urlString="$base/live",request={header(TOKEN_HEADER,sender.token)}) {
+                        val tx=this
+                        assertEquals("ready",tx.packet().type)
+                        tx.emit(DirectLivePacket("start",id,"Marco",created))
+                        val started=tx.packet()
+                        assertEquals("started",started.type);assertEquals(1,started.recipients)
+                        val begin=rx.packet()
+                        assertEquals(id,begin.id);assertEquals("MOBILE",begin.slot)
+                        assertEquals(sender.deviceId,begin.senderId)
+                        tx.emit(DirectLivePacket("frame",id,pcm=java.util.Base64.getEncoder().encodeToString(first),sequence=0))
+                        assertContentEquals(first,java.util.Base64.getDecoder().decode(rx.packet().pcm))
+                        tx.emit(DirectLivePacket("end",id))
+                        val end=rx.packet()
+                        assertEquals("end",end.type);assertEquals(1,end.sequence)
+                        // A partial preview is not a durable message; no group tuning is needed.
+                        assertTrue(pending(mobile).isEmpty())
+                    }
+                }
+                suspend fun upload()=c.put("$base/direct/$id") {
+                    header(TOKEN_HEADER,sender.token);header("X-PTT-Recipient","Marco")
+                    header("X-PTT-Created-Ms",created);header("X-PTT-SHA256",sha)
+                    contentType(ContentType.Application.OctetStream);setBody(full)
+                }
+                assertEquals(200,upload().status.value)
+                assertEquals(200,upload().status.value)
+                assertTrue(status().slots.all{it.deliveredAt==null && it.listenedAt==null})
+                assertEquals(id,pending(mobile).single().id)
+                assertTrue(pending(otherMobile).isEmpty())
+                assertEquals(404,c.get("$base/messages/$id/MOBILE/audio"){header(TOKEN_HEADER,otherMobile.token)}.status.value)
+                assertContentEquals(full,c.get("$base/messages/$id/MOBILE/audio"){header(TOKEN_HEADER,mobile.token)}.body<ByteArray>())
+                suspend fun ack(d:ActivatedDevice,slot:String)=c.post("$base/messages/$id/$slot/ack") {
+                    header(TOKEN_HEADER,d.token);header("X-PTT-SHA256",sha)
+                }
+                assertEquals(409,ack(otherMobile,"MOBILE").status.value)
+                assertEquals(204,ack(mobile,"MOBILE").status.value)
+                assertEquals("DESKTOP",pending(desktop).single().slot)
+                assertNull(status().slots.first{it.slot=="DESKTOP"}.deliveredAt)
+                assertEquals(204,ack(desktop,"DESKTOP").status.value)
+                assertTrue(status().slots.all{it.deliveredAt!=null && it.listenedAt==null})
+                assertTrue(pending(otherMobile).isEmpty())
+            }
+        } finally {root.toFile().deleteRecursively()}
     }
 
 }
