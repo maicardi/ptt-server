@@ -58,6 +58,7 @@ internal class DirectLiveHub {
         val burst=p.sending ?: return false
         if(packet.id!=burst.id || packet.sequence!=burst.frames || burst.frames>=maxFrames) {end(p);return false}
         burst.frames++
+        val previousCount=burst.targets.size
         val it=burst.targets.iterator()
         while(it.hasNext()) {
             val target=it.next()
@@ -69,6 +70,9 @@ internal class DirectLiveHub {
                 target.queue.cancel()
                 it.remove()
             }
+        }
+        if(previousCount!=burst.targets.size && !p.queue.trySend(DirectLivePacket("audience",burst.id,recipients=burst.targets.size)).isSuccess) {
+            end(p);p.queue.cancel();return false
         }
         return true
     }

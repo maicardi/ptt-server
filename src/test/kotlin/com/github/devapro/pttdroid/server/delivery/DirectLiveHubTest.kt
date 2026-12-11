@@ -27,6 +27,20 @@ class DirectLiveHubTest {
         assertTrue(p2.queue.tryReceive().isFailure)
     }
 
+    @Test fun revokedRecipientStopsReceivingAndSenderLosesLiveAudience() {
+        val hub=DirectLiveHub()
+        val tx=hub.attach("family","tx")
+        val rx=hub.attach("family","phone")
+        val id=UUID.randomUUID().toString()
+        val m=DeliveryMessage(id,"family","tx",DestinationKind.DIRECT,"marco",1000)
+        assertEquals(1,hub.start(tx,m,listOf(DeliverySlot("MOBILE",setOf("phone")))))
+        assertEquals("begin",rx.queue.tryReceive().getOrThrow().type)
+        assertTrue(hub.frame(tx,DirectLivePacket("frame",id,sequence=0,pcm="sample"),setOf("tx"),25))
+        assertTrue(rx.queue.tryReceive().isFailure)
+        val audience=tx.queue.tryReceive().getOrThrow()
+        assertEquals("audience",audience.type);assertEquals(0,audience.recipients)
+    }
+
     @Test fun reservedCandidatesSurviveRestartAndNicknameChange() {
         val dir=Files.createTempDirectory("direct-reservation")
         try {

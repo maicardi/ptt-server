@@ -102,7 +102,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                 val result=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                         val now=System.currentTimeMillis()
-                        require(created>=0 && created<=now+300000)
+                        require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created,devices.first { it.id==actor }.nickname)
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
