@@ -102,7 +102,8 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                 val result=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                         val now=System.currentTimeMillis()
-                        require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
+                        if(store.status(call.tenant(),actor,id)==null)
+                            require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created,devices.first { it.id==actor }.nickname)
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
@@ -162,10 +163,8 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
         get("/pending") { call.deliveryChecked {
             val pending=withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
-                    store.pending(call.tenant(),actor,System.currentTimeMillis()).filter { row ->
-                        if(row.kind=="DIRECT") true else row.accessEpoch!=null &&
-                            authority.deliveryEpochLocked(call.tenant(),row.destination.toInt())==row.accessEpoch
-                    }
+                    val epochs=buildMap { for(channel in 1..20) authority.deliveryEpochLocked(call.tenant(),channel)?.let { put(channel,it) } }
+                    store.pending(call.tenant(),actor,System.currentTimeMillis(),groupEpochs=epochs)
                 }
             }
             call.respond(pending)

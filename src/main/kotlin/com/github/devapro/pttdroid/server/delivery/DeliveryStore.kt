@@ -200,17 +200,22 @@ internal class DeliveryStore(
         }
     }
 
-    @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50): List<PendingDelivery> =
-        db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind,m.sender_name,
+    @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50, groupEpochs:Map<Int,Long>?=null): List<PendingDelivery> {
+        val policy=if(groupEpochs==null) "" else " AND (m.kind='DIRECT'"+groupEpochs.keys.joinToString(""){" OR (m.destination=? AND m.access_epoch=? AND m.kind='GROUP')"}+")"
+        return db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind,m.sender_name,
             CASE WHEN m.kind='DIRECT' THEN EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL) ELSE 0 END,m.access_epoch
             FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
             AND (s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)
-            ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
-            q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setLong(4,now); q.setInt(5,limit.coerceIn(1,100))
+            $policy ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
+            q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setLong(4,now)
+            var idx=5
+            groupEpochs?.forEach { (channel,epoch)->q.setString(idx++,channel.toString());q.setLong(idx++,epoch) }
+            q.setInt(idx,limit.coerceIn(1,100))
             q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10),r.getLong(11).let { if(r.wasNull()) null else it })) } }
         }
+    }
 
     @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
         db.prepareStatement("""SELECT m.pcm FROM messages m JOIN slots s ON s.message=m.id

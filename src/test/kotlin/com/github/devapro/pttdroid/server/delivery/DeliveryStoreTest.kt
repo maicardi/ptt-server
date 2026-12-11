@@ -87,4 +87,23 @@ class DeliveryStoreTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun obsoletePinEpochCannotStarveAuthorizedMessages() {
+        val dir=Files.createTempDirectory("delivery-policy")
+        try {
+            DeliveryStore(dir.resolve("q.db"),1000000).use { s ->
+                val slots=listOf(DeliverySlot("device:phone",setOf("phone")))
+                fun save(at:Long,epoch:Long):String {
+                    val id=UUID.randomUUID().toString()
+                    assertEquals(AcceptResult.ACCEPTED,s.accept(DeliveryMessage(id,"family","sender",DestinationKind.GROUP,"1",at,accessEpoch=epoch),ByteArray(1280),slots,at))
+                    return id
+                }
+                repeat(55){save(1000L+it,1)}
+                val expected=save(2000,2)
+                assertEquals(50,s.pending("family","phone",2001).size)
+                assertEquals(listOf(expected),s.pending("family","phone",2001,groupEpochs=mapOf(1 to 2L)).map{it.id})
+                assertTrue(s.pending("family","phone",2001,groupEpochs=emptyMap()).isEmpty())
+            }
+        } finally {dir.toFile().deleteRecursively()}
+    }
+
 }
