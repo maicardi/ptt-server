@@ -17,16 +17,18 @@
 <button type="submit" class="primary" data-t="login">Accedi</button>
 <p class="notice" id="loginError" role="status"></p></form></section>
 <section id="dashboard" hidden>
-<div class="stats" id="stats"></div><p id="archiveWarning" class="notice" role="status"></p>
-<details class="card" id="deliveryPanel"><summary data-t="deliveryTitle">Recapito affidabile</summary><p data-t="deliveryNotice">Coda indipendente dall’archivio. I candidati dei messaggi diretti possono condividere uno slot.</p><div id="deliveryStats" class="stats"></div><p id="deliveryLimits"></p><div id="deliveryDevices"></div><button id="deliveryRefresh" data-t="refresh">Aggiorna</button></details>
+<nav class="archive-tabs" aria-label="Archive sections"><button type="button" class="primary" data-tab="GROUP" data-t="groupTab">Archivio gruppi</button><button type="button" data-tab="DIRECT" data-t="directTab">Archivio dirette</button><button type="button" data-tab="DELIVERY" data-t="deliveryTitle">Recapito</button><button type="button" data-tab="SETTINGS" data-t="settingsTab">Configurazione</button></nav>
+<section id="deliveryPanel" class="card" hidden><h2 data-t="deliveryTitle">Recapito affidabile</h2><p data-t="deliveryNotice">Coda indipendente dall’archivio. I candidati dei messaggi diretti possono condividere uno slot.</p><div id="deliveryStats" class="stats"></div><p id="deliveryLimits"></p><div id="deliveryDevices"></div><button id="deliveryRefresh" data-t="refresh">Aggiorna</button></section>
+<div id="archivePanel"><div class="stats" id="stats"></div><p id="archiveWarning" class="notice" role="status"></p>
 <section class="card filters">
 <h2 data-t="filters">Ricerca e filtri</h2>
 <form id="filters">
 <label><span data-t="search">Ricerca libera</span><input name="q" maxlength="128"></label>
 <label><span data-t="tenant">Tenant</span><select name="tenant" id="tenant"><option value="">Tutti</option></select></label>
-<label><span data-t="channel">Canale</span><select name="channel" id="channel"><option value="">Tutti</option></select></label>
+<label id="channelField"><span data-t="channel">Canale</span><select name="channel" id="channel"><option value="">Tutti</option></select></label>
 <label><span data-t="sender">Mittente</span><input name="sender" maxlength="128"></label>
-<label><span data-t="peer">Presente</span><input name="peer" maxlength="128"></label>
+<label id="peerField"><span data-t="peer">Presente</span><input name="peer" maxlength="128"></label>
+<label id="recipientField" hidden><span data-t="recipient">Destinatario</span><input name="recipient" maxlength="128" disabled></label>
 <label><span data-t="from">Da</span><input type="datetime-local" name="from"></label>
 <label><span data-t="to">A</span><input type="datetime-local" name="to"></label>
 <label><span data-t="min">Durata minima (s)</span><input type="number" min="0" name="min"></label>
@@ -38,9 +40,11 @@
 <section class="card player" id="playerPanel" hidden><div><strong id="playing"></strong><p id="playingInfo"></p></div><audio id="audio" controls preload="none"></audio><label><span data-t="speed">Velocità</span><select id="speed"><option>.5</option><option>1</option><option>1.5</option><option>2</option></select></label><button id="stop" data-t="stop">Chiudi</button></section>
 <section class="card records"><div class="toolbar"><h2 id="count"></h2><button id="refresh" data-t="refresh">Aggiorna</button><button id="csv" data-t="csv">CSV</button><button id="playlist" data-t="playlist">Riproduci selezionati</button><button id="zip" data-t="zip">ZIP</button><button id="deleteSelected" class="danger" data-t="delete">Elimina</button></div>
 <label class="check"><input type="checkbox" id="selectAll"> <span data-t="selectAll">Seleziona pagina</span></label><div id="records"></div><div class="pagination"><button id="prev" data-t="prev">Precedente</button><span id="page"></span><button id="next" data-t="next">Successiva</button></div></section>
+<p class="foot" data-t="presenceNotice">Presenza sul canale ≠ ascolto effettivo. Gli orari sono mostrati nel fuso locale del browser.</p></div>
+<section id="settingsPanel" hidden><div class="card"><h2 data-t="settingsTab">Configurazione</h2><div id="policyInfo"></div></div>
 <details class="card"><summary data-t="browsers">Browser autorizzati</summary><div id="browsers"></div></details>
 <details class="card"><summary data-t="audit">Audit amministrativo</summary><div id="audit" class="audit"></div></details>
-<p class="foot" data-t="presenceNotice">Presenza sul canale ≠ ascolto effettivo. Gli orari sono mostrati nel fuso locale del browser.</p>
+</section>
 </section>
 </main>
 </body></html>

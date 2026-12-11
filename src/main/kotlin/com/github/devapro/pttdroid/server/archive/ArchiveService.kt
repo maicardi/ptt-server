@@ -166,7 +166,7 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
         if(old!=null && (old.tenantId!=record.tenantId || old.deviceId!=record.deviceId || old.kind!=record.kind || old.codec!="pcm16le")) return false
         val counter=if(record.kind=="DIRECT") directUsed else used
         val limit=if(record.kind=="DIRECT") config.archiveDirectMaxBytes else config.archiveMaxBytes
-        val oldBytes=old?.let { if(Files.isRegularFile(path(it))) Files.size(path(it)) else 0L } ?: 0L
+        val oldBytes=if(Files.isRegularFile(path(record))) Files.size(path(record)) else 0L
         val bytes=pcm.size.toLong()+44
         val extra=(bytes-oldBytes).coerceAtLeast(0)
         if(Files.getFileStore(root).usableSpace<config.archiveMinFreeBytes+bytes) return false

@@ -102,7 +102,7 @@ private fun ApplicationCall.filters() = request.queryParameters.entries().associ
 private fun uuid(s: String) = runCatching { UUID.fromString(s).toString()==s }.getOrDefault(false)
 private val dateFormat=DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
 private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9_-]"),"_").take(40).ifBlank { "_" }
-private fun filename(r: ArchiveRecord) = dateFormat.format(Instant.ofEpochMilli(r.startedAt))+"Z_"+safe(r.tenantName)+"_CH"+r.channelId+"_"+safe(r.channelName)+"_"+safe(r.senderName)+"_"+r.id+(if(r.codec=="opus") ".opus" else ".wav")
+private fun filename(r: ArchiveRecord) = dateFormat.format(Instant.ofEpochMilli(r.startedAt))+"Z_"+safe(r.tenantName)+(if(r.kind=="DIRECT") "_DIRECT_"+safe(r.recipient.orEmpty()) else "_CH"+r.channelId+"_"+safe(r.channelName))+"_"+safe(r.senderName)+"_"+r.id+(if(r.codec=="opus") ".opus" else ".wav")
 private fun playable(r: ArchiveRecord?) = r!=null && r.status !in listOf("writing","deleting") && r.durationMs>0
 private fun csvCell(value: Any?): String {
     val s=value?.toString().orEmpty()
@@ -179,7 +179,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         }
         get("/stats") {
             call.principal() ?: return@get
-            call.respond(withContext(Dispatchers.IO) { service.stats() })
+            call.respond(withContext(Dispatchers.IO) { service.stats(call.request.queryParameters["kind"]?.takeIf { it in setOf("GROUP","DIRECT") }) })
         }
         get("/delivery/stats") {
             call.principal() ?: return@get
@@ -238,9 +238,9 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             val b=call.principal(true) ?: return@get
             val page=withContext(Dispatchers.IO) { service.db.search(call.filters(),10000,0).also { service.db.audit(b.id,"csv",it.records.size.toString()) } }
             val csv=buildString {
-                appendLine("id,startedUtc,tenant,channel,channelName,sender,durationMs,codec,status,peers")
+                appendLine("id,startedUtc,tenant,channel,channelName,sender,durationMs,codec,status,peers,kind,recipient")
                 page.records.forEach { r ->
-                    appendLine(listOf(r.id,Instant.ofEpochMilli(r.startedAt),r.tenantName,r.channelId,r.channelName,r.senderName,r.durationMs,r.codec,r.status,r.peers.joinToString("; ") { it.name }).joinToString(",") { csvCell(it) })
+                    appendLine(listOf(r.id,Instant.ofEpochMilli(r.startedAt),r.tenantName,r.channelId,r.channelName,r.senderName,r.durationMs,r.codec,r.status,r.peers.joinToString("; ") { it.name },r.kind,r.recipient).joinToString(",") { csvCell(it) })
                 }
             }
             call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"walkie-talkie-archive.csv\"")
