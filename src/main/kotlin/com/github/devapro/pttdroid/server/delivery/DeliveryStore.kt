@@ -65,6 +65,10 @@ internal class DeliveryStore(
                 PRIMARY KEY(message,slot,device),
                 FOREIGN KEY(message,slot) REFERENCES slots(message,slot) ON DELETE CASCADE)""")
             s.execute("CREATE INDEX IF NOT EXISTS pending_device ON candidates(device,message)")
+            s.execute("""CREATE TABLE IF NOT EXISTS direct_starts(
+                id TEXT PRIMARY KEY, tenant TEXT NOT NULL, sender TEXT NOT NULL,
+                destination TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+                slots TEXT NOT NULL)""")
             s.execute("""CREATE TABLE IF NOT EXISTS group_presence(
                 session TEXT PRIMARY KEY, tenant TEXT NOT NULL, channel INTEGER NOT NULL,
                 device TEXT NOT NULL, nickname TEXT NOT NULL, receive_only INTEGER NOT NULL,
@@ -86,6 +90,43 @@ internal class DeliveryStore(
     private fun digest(pcm: ByteArray) = MessageDigest.getInstance("SHA-256").digest(pcm)
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
+    /** Freeze eligible identities before any preview leaves the relay. The reservation is
+     * independent of live sockets, survives restart, and never constitutes an audio ACK.
+     */
+    @Synchronized fun reserveDirect(message:DeliveryMessage,slots:List<DeliverySlot>,now:Long):Boolean = transaction {
+        require(message.kind==DestinationKind.DIRECT && UUID.fromString(message.id).toString()==message.id)
+        require(slots.isNotEmpty() && slots.size<=2 && slots.all { it.key in setOf("MOBILE","DESKTOP") && it.candidates.isNotEmpty() && message.senderId !in it.candidates })
+        require(message.createdAt in (now-300000).coerceAtLeast(0)..now+300000)
+        val already=db.prepareStatement("SELECT 1 FROM messages WHERE id=? UNION SELECT 1 FROM direct_starts WHERE id=?").use { q ->
+            q.setString(1,message.id);q.setString(2,message.id);q.executeQuery().use {it.next()}
+        }
+        if(already) return@transaction false
+        val count=db.prepareStatement("SELECT count(*) FROM direct_starts WHERE sender=? AND expires>?").use { q ->
+            q.setString(1,message.senderId);q.setLong(2,now);q.executeQuery().use {it.next();it.getInt(1)}
+        }
+        if(count>=128) return@transaction false
+        db.prepareStatement("INSERT INTO direct_starts VALUES(?,?,?,?,?,?,?)").use {q->
+            q.setString(1,message.id);q.setString(2,message.tenantId);q.setString(3,message.senderId);q.setString(4,message.destination)
+            q.setLong(5,message.createdAt);q.setLong(6,now+retentionMs)
+            q.setString(7,kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DeliverySlot.serializer()),slots));q.executeUpdate()==1
+        }
+    }
+
+    @Synchronized fun hasDirectReservation(id:String):Boolean = db.prepareStatement("SELECT 1 FROM direct_starts WHERE id=?").use {q->q.setString(1,id);q.executeQuery().use {it.next()}}
+
+    /** Null means an offline-origin message; a mismatched reservation is a conflict. */
+    private fun reservedSlots(message:DeliveryMessage,now:Long):List<DeliverySlot>? =
+        db.prepareStatement("SELECT tenant,sender,destination,created,expires,slots FROM direct_starts WHERE id=?").use {q->
+            q.setString(1,message.id)
+            q.executeQuery().use {r->
+                if(!r.next()) null else {
+                    require(message.kind==DestinationKind.DIRECT && r.getString(1)==message.tenantId && r.getString(2)==message.senderId &&
+                        r.getString(3)==message.destination && r.getLong(4)==message.createdAt && r.getLong(5)>now) {"Direct reservation mismatch or expired"}
+                    kotlinx.serialization.json.Json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(DeliverySlot.serializer()),r.getString(6))
+                }
+            }
+        }
+
     @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long): AcceptResult {
         require(UUID.fromString(message.id).toString() == message.id)
         require(message.tenantId.isNotBlank() && message.senderId.isNotBlank() && message.destination.isNotBlank())
@@ -104,6 +145,9 @@ internal class DeliveryStore(
                 }
             }
             if (existing != null) return@transaction existing
+            val fixed=try { reservedSlots(message,now) } catch(_:IllegalArgumentException) { return@transaction AcceptResult.CONFLICT }
+            val effectiveSlots=fixed ?: slots
+            if(message.kind==DestinationKind.DIRECT && effectiveSlots.isEmpty()) return@transaction AcceptResult.CONFLICT
             val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE pcm IS NOT NULL").use { r -> r.next(); r.getLong(1) } }
             if (pcm.size.toLong() > maxBytes - used) return@transaction AcceptResult.QUOTA_EXCEEDED
             db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name,access_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
@@ -112,7 +156,7 @@ internal class DeliveryStore(
                 q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
                 q.setBytes(11,pcm); q.setString(12,message.senderName); if(message.accessEpoch==null) q.setNull(13,java.sql.Types.BIGINT) else q.setLong(13,message.accessEpoch); q.executeUpdate()
             }
-            for (slot in slots) {
+            for (slot in effectiveSlots) {
                 db.prepareStatement("INSERT INTO slots(message,slot) VALUES(?,?)").use { q ->
                     q.setString(1,message.id); q.setString(2,slot.key); q.executeUpdate()
                 }
@@ -121,6 +165,7 @@ internal class DeliveryStore(
                     q.executeBatch()
                 }
             }
+            db.prepareStatement("DELETE FROM direct_starts WHERE id=?").use { q -> q.setString(1,message.id);q.executeUpdate() }
             AcceptResult.ACCEPTED
         }
     }
@@ -341,10 +386,12 @@ internal class DeliveryStore(
     }
 
     /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
-    @Synchronized fun expireAudio(now: Long): Int =
-        db.prepareStatement("UPDATE messages SET pcm=NULL WHERE expires<=? AND pcm IS NOT NULL").use { q ->
+    @Synchronized fun expireAudio(now: Long): Int {
+        db.prepareStatement("DELETE FROM direct_starts WHERE expires<=?").use { q -> q.setLong(1,now);q.executeUpdate() }
+        return db.prepareStatement("UPDATE messages SET pcm=NULL WHERE expires<=? AND pcm IS NOT NULL").use { q ->
             q.setLong(1,now); q.executeUpdate()
         }
+    }
 
     @Synchronized override fun close() { db.close() }
 }

@@ -15,6 +15,7 @@ internal data class RadioDevice(
     val ignoreSameName: Boolean = false,
 )
 
+@kotlinx.serialization.Serializable
 internal data class DeliverySlot(val key: String, val candidates: Set<String>)
 
 internal object RecipientPolicy {

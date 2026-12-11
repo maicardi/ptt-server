@@ -1,0 +1,134 @@
+package com.github.devapro.pttdroid.server.delivery
+
+import com.github.devapro.pttdroid.server.ServerConfig
+import com.github.devapro.pttdroid.server.routing.TenantDenied
+import com.github.devapro.pttdroid.server.routing.TenantStore
+import com.github.devapro.pttdroid.server.routing.TOKEN_HEADER
+import io.ktor.server.routing.Route
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.util.UUID
+import java.util.Base64
+
+/** Dedicated negotiated wire protocol; legacy group WebSockets are untouched. */
+@Serializable internal data class DirectLivePacket(
+    val type:String,val id:String="",val recipient:String="",val createdAt:Long=0,
+    val senderId:String="",val senderName:String="",val slot:String="",val pcm:String="",
+    val sequence:Int=0,val recipients:Int=0,
+)
+internal class DirectLiveHub {
+    internal class Peer(val tenant:String,val device:String) {
+        val queue=Channel<DirectLivePacket>(64)
+        var receiving:String?=null
+        var sending:Burst?=null
+    }
+    internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0)
+    private val peers=mutableMapOf<Pair<String,String>,Peer>()
+    @Synchronized fun attach(tenant:String,device:String):Peer {
+        val p=Peer(tenant,device)
+        peers[tenant to device]?.let(::detach)
+        peers[tenant to device]=p
+        return p
+    }
+    @Synchronized fun detach(p:Peer) {
+        end(p)
+        if(peers[p.tenant to p.device]===p) peers.remove(p.tenant to p.device)
+        p.queue.cancel()
+    }
+    @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>):Int {
+        if(peers[p.tenant to p.device]!==p || p.sending!=null || p.receiving!=null) return -1
+        val targets=mutableListOf<Peer>()
+        for(slot in slots) {
+            val receiver=slot.candidates.sorted().asSequence().mapNotNull{peers[p.tenant to it]}
+                .firstOrNull{it!==p && it.receiving==null && it.sending==null} ?: continue
+            if(receiver.queue.trySend(DirectLivePacket("begin",message.id,message.destination,message.createdAt,
+                message.senderId,message.senderName.orEmpty(),slot.key)).isSuccess) {
+                receiver.receiving=message.id
+                targets.add(receiver)
+            }
+        }
+        p.sending=Burst(message.id,targets)
+        return targets.size
+    }
+    @Synchronized fun frame(p:Peer,packet:DirectLivePacket,authorized:Set<String>,maxFrames:Int):Boolean {
+        val burst=p.sending ?: return false
+        if(packet.id!=burst.id || packet.sequence!=burst.frames || burst.frames>=maxFrames) {end(p);return false}
+        burst.frames++
+        val it=burst.targets.iterator()
+        while(it.hasNext()) {
+            val target=it.next()
+            if(target.device !in authorized || peers[target.tenant to target.device]!==target ||
+                !target.queue.trySend(packet).isSuccess) {
+                target.receiving=null
+                // Close congested or revoked previews; never lose a frame silently and
+                // subsequently label the preview as complete.
+                target.queue.cancel()
+                it.remove()
+            }
+        }
+        return true
+    }
+    @Synchronized fun end(p:Peer) {
+        val b=p.sending ?: return
+        p.sending=null
+        for(t in b.targets) {
+            if(t.receiving==b.id) {
+                t.receiving=null
+                if(!t.queue.trySend(DirectLivePacket("end",b.id,sequence=b.frames)).isSuccess) t.queue.cancel()
+            }
+        }
+    }
+}
+
+internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,store:DeliveryStore,hub:DirectLiveHub) {
+    val json=Json { ignoreUnknownKeys=true;encodeDefaults=true }
+    webSocket("/live") {
+        val tenant=call.parameters["tenantId"].orEmpty()
+        val token=call.request.headers[TOKEN_HEADER].orEmpty()
+        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor)} }
+        catch(_:TenantDenied){close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied"));return@webSocket}
+        val writer=launch {
+            try {
+                for(p in peer.queue) outgoing.send(Frame.Text(json.encodeToString(DirectLivePacket.serializer(),p)))
+            } finally { this@webSocket.coroutineContext[Job]?.cancel() }
+        }
+        try {
+            peer.queue.trySend(DirectLivePacket("ready"))
+            for(frame in incoming) {
+                if(frame !is Frame.Text || frame.data.size>4096) break
+                val p=json.decodeFromString(DirectLivePacket.serializer(),frame.readText())
+                when(p.type) {
+                    "start" -> {
+                        require(UUID.fromString(p.id).toString()==p.id)
+                        val dest=RecipientPolicy.normalize(p.recipient)
+                        require(dest.length in 1..32 && dest.none(Char::isISOControl))
+                        val n=withContext(Dispatchers.IO) {
+                            authority.deliveryAuthorized(token,tenant) { actor,devices ->
+                                val slots=RecipientPolicy.direct(devices,actor,dest)
+                                val message=DeliveryMessage(p.id,tenant,actor,DestinationKind.DIRECT,dest,p.createdAt,devices.first{it.id==actor}.nickname)
+                                if(slots.isEmpty() || !store.reserveDirect(message,slots,System.currentTimeMillis())) -1
+                                else hub.start(peer,message,slots)
+                            }
+                        }
+                        if(!peer.queue.trySend(DirectLivePacket("started",p.id,recipients=n)).isSuccess) break
+                    }
+                    "frame" -> {
+                        require(p.pcm.length<=1720 && Base64.getDecoder().decode(p.pcm).size==1280)
+                        val ok=authority.deliveryAuthorized(token,tenant){_,devices->
+                            hub.frame(peer,DirectLivePacket("frame",p.id,pcm=p.pcm,sequence=p.sequence),devices.map{it.id}.toSet(),config.deliveryMaxSeconds*25)
+                        }
+                        if(!ok) break
+                    }
+                    "end" -> { authority.deliveryAuthorized(token,tenant){_,_->hub.end(peer)} }
+                    else -> break
+                }
+            }
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){ /* Local sender outbox remains authoritative on any failure. */ }
+        finally { hub.detach(peer);writer.cancel() }
+    }
+}

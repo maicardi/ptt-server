@@ -18,7 +18,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 @Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean)
-@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int)
+@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
 
@@ -48,12 +48,14 @@ private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeou
 /** Store-and-forward API. Live transmission reconciliation is not advertised here. */
 internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, store: DeliveryStore) {
     val permits = Semaphore(2)
+    val liveHub=DirectLiveHub()
     fun ApplicationCall.token() = request.headers[TOKEN_HEADER].orEmpty()
     fun ApplicationCall.tenant() = parameters["tenantId"].orEmpty()
     fun ApplicationCall.messageId() = parameters["messageId"].orEmpty().also { require(UUID.fromString(it).toString()==it) }
     fun ApplicationCall.slot() = parameters["slot"].orEmpty().also { require(it in setOf("MOBILE","DESKTOP") || it.matches(Regex("device:[0-9a-f-]{36}"))) }
 
     route("/delivery") {
+        directLiveSocket(config,authority,store,liveHub)
         get("/capabilities") { call.deliveryChecked {
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             call.respond(DeliveryCapabilities(maxSeconds=config.deliveryMaxSeconds, retentionDays=config.deliveryRetentionDays))
@@ -104,7 +106,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created,devices.first { it.id==actor }.nickname)
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
-                        if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null) null
+                        if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null && !store.hasDirectReservation(id)) null
                         else store.accept(message,pcm,slots,now)
                     }
                 }
