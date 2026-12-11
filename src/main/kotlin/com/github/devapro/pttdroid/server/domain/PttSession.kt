@@ -29,6 +29,8 @@ class PttSession(
     internal var archiveDeviceId: String = ""
     internal var reliableGroupRequested: Boolean = false
     internal var reliableGroup: Boolean = false
+    internal var archiveDeliveryId:String?=null
+    internal var archiveStartedAt:Long?=null
     private val outbound = Channel<Frame>(
         capacity = queueCapacity,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,

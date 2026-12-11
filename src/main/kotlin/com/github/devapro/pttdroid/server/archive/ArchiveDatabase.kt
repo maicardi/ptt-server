@@ -15,6 +15,7 @@ import java.sql.Connection
     val deviceId: String, val senderName: String, val codec: String, val durationMs: Long = 0,
     val sizeBytes: Long = 0, val status: String = "writing", val reason: String = "",
     val peers: List<ArchivePeer> = emptyList(),
+    val kind:String="GROUP",val recipient:String?=null,
 )
 @Serializable internal data class ArchiveBrowser(val id: String, val name: String, val createdAt: Long, val lastAccess: Long)
 @Serializable internal data class ArchiveFacet(val id: String, val name: String)
@@ -38,6 +39,7 @@ internal class ArchiveDatabase(path: Path) : AutoCloseable {
             s.execute("CREATE INDEX IF NOT EXISTS archive_sender ON recordings(sender,started DESC)")
             s.execute("CREATE TABLE IF NOT EXISTS browsers(id TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, last INTEGER NOT NULL)")
             s.execute("CREATE TABLE IF NOT EXISTS audit(at INTEGER NOT NULL, browser TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL)")
+            s.execute("CREATE TABLE IF NOT EXISTS archive_deleted(id TEXT PRIMARY KEY)")
         }
     }
 
@@ -54,6 +56,11 @@ internal class ArchiveDatabase(path: Path) : AutoCloseable {
     @Synchronized fun remove(id: String) {
         db.prepareStatement("DELETE FROM recordings WHERE id=?").use { q -> q.setString(1,id); q.executeUpdate() }
     }
+    @Synchronized fun tombstone(id:String) { db.prepareStatement("INSERT OR IGNORE INTO archive_deleted VALUES(?)").use { it.setString(1,id);it.executeUpdate() } }
+    @Synchronized fun wasDeleted(id:String):Boolean = db.prepareStatement("SELECT 1 FROM archive_deleted WHERE id=?").use { it.setString(1,id);it.executeQuery().use { r->r.next() } }
+    @Synchronized fun expired(kind:String,before:Long):List<String> = db.prepareStatement("SELECT id FROM recordings WHERE status NOT IN ('writing','deleting') AND coalesce(json_extract(metadata,'$.kind'),'GROUP')=? AND started<? LIMIT 100").use { q ->
+        q.setString(1,kind);q.setLong(2,before);q.executeQuery().use { r->buildList { while(r.next()) add(r.getString(1)) } }
+    }
     @Synchronized fun unfinished(): List<ArchiveRecord> = db.createStatement().use { s ->
         s.executeQuery("SELECT metadata FROM recordings WHERE status IN ('writing','deleting')").use { rs ->
             buildList { while (rs.next()) add(json.decodeFromString<ArchiveRecord>(rs.getString(1))) }
@@ -64,6 +71,8 @@ internal class ArchiveDatabase(path: Path) : AutoCloseable {
         val args = mutableListOf<Any>()
         fun exact(key: String, sql: String) { filters[key]?.takeIf { it.isNotBlank() }?.let { clauses.add(sql); args.add(it.take(128)) } }
         fun number(key: String, sql: String) { filters[key]?.toLongOrNull()?.let { clauses.add(sql); args.add(it) } }
+        exact("kind","coalesce(json_extract(metadata,'$.kind'),'GROUP')=?")
+        exact("recipient","instr(lower(coalesce(json_extract(metadata,'$.recipient'),'')),lower(?))>0")
         exact("tenant","tenant=?"); number("channel","channel=?")
         number("from","started>=?"); number("to","started<=?")
         number("min","duration>=?"); number("max","duration<=?")
@@ -95,10 +104,8 @@ internal class ArchiveDatabase(path: Path) : AutoCloseable {
     @Synchronized fun renameBrowser(id: String, name: String) {
         db.prepareStatement("UPDATE browsers SET name=? WHERE id=?").use { q -> q.setString(1,name); q.setString(2,id); q.executeUpdate() }
     }
-    @Synchronized fun totals(): Triple<Long,Long,Long> = db.createStatement().use { s ->
-        s.executeQuery("SELECT count(*),coalesce(sum(duration),0),coalesce(sum(bytes),0) FROM recordings WHERE status NOT IN ('writing','deleting')").use {
-            it.next(); Triple(it.getLong(1),it.getLong(2),it.getLong(3))
-        }
+    @Synchronized fun totals(kind:String?=null): Triple<Long,Long,Long> = db.prepareStatement("SELECT count(*),coalesce(sum(duration),0),coalesce(sum(bytes),0) FROM recordings WHERE status NOT IN ('writing','deleting') AND (? IS NULL OR coalesce(json_extract(metadata,'$.kind'),'GROUP')=?)").use { q ->
+        q.setString(1,kind);q.setString(2,kind);q.executeQuery().use { it.next(); Triple(it.getLong(1),it.getLong(2),it.getLong(3)) }
     }
     @Synchronized fun browser(hash: String): ArchiveBrowser? = db.prepareStatement("SELECT id,name,created,last FROM browsers WHERE hash=?").use { q ->
         q.setString(1,hash); q.executeQuery().use { if(it.next()) ArchiveBrowser(it.getString(1),it.getString(2),it.getLong(3),it.getLong(4)) else null }

@@ -106,7 +106,10 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
                 burstStart = System.nanoTime()
                 burstBytes = 0; burstFrames = 0; burstPcmBytes = 0
                 burstName = sessions[sessionId]?.name.orEmpty().replace(Regex("[\\r\\n\\t]"), " ")
-                capture = captureFactory?.invoke(requester, floorEncoding, sessions.values.toList())
+                requester.archiveDeliveryId=deliveryId
+                requester.archiveStartedAt=deliveryStartedAtMs
+                try { capture = captureFactory?.invoke(requester, floorEncoding, sessions.values.toList()) }
+                finally { requester.archiveDeliveryId=null;requester.archiveStartedAt=null }
                 log.info("TX START | CH {} | {} | {} | stream={} | legacy_peers={}", id, burstName, codecLabel(), streamId, sessions.values.count { it.protocolVersion != 2 })
                 broadcastFloorLocked()
                 FloorRequestResult.GRANTED

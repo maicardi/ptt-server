@@ -19,6 +19,9 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
     private val log = LoggerFactory.getLogger("Archive")
     private val root = Path.of(config.archiveDataDir).toAbsolutePath().normalize()
     private val audio = root.resolve("audio")
+    private val directAudio=root.resolve("direct-audio")
+    private val directUsed=AtomicLong()
+    val directEnabled get()=config.archiveDirectEnabled && config.archiveDirectUsersInformed
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val accepting = AtomicBoolean(true)
     private val active = AtomicInteger()
@@ -30,6 +33,7 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
     init {
         require(config.archiveUsersInformed) { "Archive requires users to be informed before activation" }
         Files.createDirectories(audio)
+        Files.createDirectories(directAudio)
         db = ArchiveDatabase(root.resolve("archive.db"))
         for (r in db.unfinished()) {
             try {
@@ -43,11 +47,12 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
             } catch (e: Exception) { failures.incrementAndGet(); log.error("Archive recovery failed for {}",r.id,e) }
         }
         used.set(Files.walk(audio).use { files -> files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum() })
+        directUsed.set(Files.walk(directAudio).use { files -> files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum() })
     }
 
     fun path(r: ArchiveRecord): Path {
         require(UUID.fromString(r.id).toString() == r.id)
-        return audio.resolve(r.id + if(r.codec=="opus") ".opus" else ".wav")
+        return (if(r.kind=="DIRECT") directAudio else audio).resolve(r.id + if(r.codec=="opus") ".opus" else ".wav")
     }
     private fun part(r: ArchiveRecord) = path(r).resolveSibling(path(r).fileName.toString()+".part")
     private fun reserve(n: Long): Boolean {
@@ -61,8 +66,8 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
         if (!accepting.get()) return null
         if (used.get() >= config.archiveMaxBytes) { failures.incrementAndGet(); return null }
         if (active.incrementAndGet() > 96) { active.decrementAndGet(); failures.incrementAndGet(); return null }
-        val now = System.currentTimeMillis()
-        val r = ArchiveRecord(UUID.randomUUID().toString(),now,tenantId=tenant,tenantName=tenantName,channelId=channel,
+        val now = sender.archiveStartedAt ?: System.currentTimeMillis()
+        val r = ArchiveRecord(sender.archiveDeliveryId ?: UUID.randomUUID().toString(),now,tenantId=tenant,tenantName=tenantName,channelId=channel,
             channelName=channelName,deviceId=sender.archiveDeviceId,senderName=sender.name,codec=codec)
         val c = Capture(r,sender.id,peers)
         captures[r.id]=c
@@ -148,18 +153,65 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
         } finally { runCatching { writer?.close() } }
     }
 
-    fun stats(): ArchiveStats {
-        val (count,duration,bytes)=db.totals()
-        return ArchiveStats(count,duration,bytes,active.get(),failures.get(),config.archiveMaxBytes,Files.getFileStore(root).usableSpace)
+    /** Import the authoritative complete PCM after durable acceptance. The caller retries
+     * only pending imports. An explicit archive deletion never reappears on retry.
+     */
+    @Synchronized fun importCanonical(record:ArchiveRecord,pcm:ByteArray):Boolean {
+        require(record.kind in setOf("GROUP","DIRECT") && record.codec=="pcm16le")
+        if(record.kind=="DIRECT" && !directEnabled) return false
+        if(captures.containsKey(record.id)) return false
+        if(db.wasDeleted(record.id)) return true
+        val old=db.get(record.id)
+        if(old?.reason=="canonical_delivery" && Files.isRegularFile(path(old))) return true
+        if(old!=null && (old.tenantId!=record.tenantId || old.deviceId!=record.deviceId || old.kind!=record.kind || old.codec!="pcm16le")) return false
+        val counter=if(record.kind=="DIRECT") directUsed else used
+        val limit=if(record.kind=="DIRECT") config.archiveDirectMaxBytes else config.archiveMaxBytes
+        val oldBytes=old?.let { if(Files.isRegularFile(path(it))) Files.size(path(it)) else 0L } ?: 0L
+        val bytes=pcm.size.toLong()+44
+        val extra=(bytes-oldBytes).coerceAtLeast(0)
+        if(Files.getFileStore(root).usableSpace<config.archiveMinFreeBytes+bytes) return false
+        while(true) {
+            val current=counter.get()
+            if(extra>limit-current) return false
+            if(counter.compareAndSet(current,current+extra)) break
+        }
+        val tmp=path(record).resolveSibling(record.id+".canonical.tmp")
+        var moved=false
+        try {
+            ArchiveAudio(tmp,false).use { check(it.append(pcm)) }
+            Files.move(tmp,path(record),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+            moved=true
+            counter.addAndGet(bytes-oldBytes-extra)
+            val duration=pcm.size/32L
+            db.save(record.copy(endedAt=record.startedAt+duration,durationMs=duration,sizeBytes=bytes,
+                status="complete",reason="canonical_delivery",peers=old?.peers ?: record.peers))
+            return true
+        } catch(e:Exception) {
+            failures.incrementAndGet();log.error("Canonical archive import failed: {}",record.id,e);return false
+        } finally {
+            if(!moved) counter.addAndGet(-extra)
+            Files.deleteIfExists(tmp)
+        }
+    }
+    fun expire(now:Long) {
+        for((kind,days) in listOf("GROUP" to config.archiveGroupRetentionDays,"DIRECT" to config.archiveDirectRetentionDays)) {
+            if(days>0) db.expired(kind,now-days*86400000L).forEach { delete(it) }
+        }
+    }
+    fun stats(kind:String?=null): ArchiveStats {
+        val (count,duration,bytes)=db.totals(kind)
+        val max=when(kind) { "GROUP"->config.archiveMaxBytes;"DIRECT"->config.archiveDirectMaxBytes;else->config.archiveMaxBytes+config.archiveDirectMaxBytes }
+        return ArchiveStats(count,duration,bytes,if(kind=="DIRECT") 0 else active.get(),failures.get(),max,Files.getFileStore(root).usableSpace)
     }
     @Synchronized fun delete(id: String): Boolean {
         val r=db.get(id) ?: return false
-        if(r.status=="writing") return false
+        if(r.status=="writing" || captures.containsKey(id)) return false
+        db.tombstone(id)
         db.save(r.copy(status="deleting"))
         val file=path(r)
         val size=if(Files.exists(file)) Files.size(file) else 0L
         Files.deleteIfExists(file); Files.deleteIfExists(part(r))
-        used.addAndGet(-size)
+        (if(r.kind=="DIRECT") directUsed else used).addAndGet(-size)
         db.remove(id)
         return true
     }
