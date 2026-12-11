@@ -110,7 +110,9 @@ private fun csvCell(value: Any?): String {
     return "\""+guarded.replace("\"","\"\"")+"\""
 }
 
-internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService) {
+@Serializable private data class DeliveryDashboard(val enabled:Boolean,val summary:com.github.devapro.pttdroid.server.delivery.DeliveryOverview?=null,val maxBytes:Long=0,val retentionDays:Int=0,val maxSeconds:Int=0,val graceMinutes:Int=0)
+
+internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService, delivery:com.github.devapro.pttdroid.server.delivery.DeliveryStore?=null) {
     val auth=ArchiveAuth(config,service.db)
     suspend fun ApplicationCall.principal(touch: Boolean=false): ArchiveBrowser? {
         protect()
@@ -178,6 +180,12 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         get("/stats") {
             call.principal() ?: return@get
             call.respond(withContext(Dispatchers.IO) { service.stats() })
+        }
+        get("/delivery/stats") {
+            call.principal() ?: return@get
+            val summary=withContext(Dispatchers.IO) { delivery?.overview(System.currentTimeMillis()) }
+            call.respond(DeliveryDashboard(summary!=null,summary,config.deliveryMaxBytes,config.deliveryRetentionDays,
+                config.deliveryMaxSeconds,config.deliveryGroupGraceMinutes))
         }
         get("/audit") {
             call.principal() ?: return@get

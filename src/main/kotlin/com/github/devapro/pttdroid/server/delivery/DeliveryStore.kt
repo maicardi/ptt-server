@@ -13,6 +13,12 @@ internal data class DeliveryMessage(
 @Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false, val accessEpoch: Long? = null)
 @Serializable internal data class SlotStatus(val slot: String, val deliveredBy: String?, val deliveredAt: Long?, val listenedAt: Long?)
 @Serializable internal data class DeliveryStatus(val id: String, val expiresAt: Long, val slots: List<SlotStatus>)
+@Serializable internal data class PendingDeviceOverview(val tenantId:String,val deviceId:String,val eligibleMessages:Long,val oldestCreatedAt:Long)
+@Serializable internal data class DeliveryOverview(
+    val messages:Long,val activeMessages:Long,val expiredMessages:Long,val audioBytes:Long,
+    val pendingSlots:Long,val deliveredSlots:Long,val listenedSlots:Long,val expiredSlots:Long,
+    val pendingDevices:List<PendingDeviceOverview>,
+)
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
 
 /**
@@ -286,6 +292,35 @@ internal class DeliveryStore(
         db.prepareStatement("DELETE FROM group_presence WHERE left_at IS NOT NULL AND left_at<?").use { q ->
             q.setLong(1,before);q.executeUpdate()
         }
+
+    /** Administrative metadata only. Candidate counts may overlap for a direct slot. */
+    @Synchronized fun overview(now:Long):DeliveryOverview {
+        val totals=db.prepareStatement("""SELECT count(*),
+            coalesce(sum(CASE WHEN expires>? AND pcm IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN expires<=? THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN pcm IS NOT NULL THEN bytes ELSE 0 END),0) FROM messages""").use { q ->
+            q.setLong(1,now);q.setLong(2,now)
+            q.executeQuery().use { r -> r.next();LongArray(4){r.getLong(it+1)} }
+        }
+        val slots=db.prepareStatement("""SELECT
+            coalesce(sum(CASE WHEN s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN s.delivered_by IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN s.listened_at IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN s.delivered_by IS NULL AND m.expires<=? THEN 1 ELSE 0 END),0)
+            FROM slots s JOIN messages m ON m.id=s.message""").use { q ->
+            q.setLong(1,now);q.setLong(2,now)
+            q.executeQuery().use { r -> r.next();LongArray(4){r.getLong(it+1)} }
+        }
+        val devices=db.prepareStatement("""SELECT m.tenant,c.device,count(DISTINCT m.id),min(m.created)
+            FROM candidates c JOIN slots s ON s.message=c.message AND s.slot=c.slot
+            JOIN messages m ON m.id=s.message
+            WHERE s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
+            GROUP BY m.tenant,c.device ORDER BY min(m.created),m.tenant,c.device LIMIT 500""").use { q ->
+            q.setLong(1,now)
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDeviceOverview(r.getString(1),r.getString(2),r.getLong(3),r.getLong(4))) } }
+        }
+        return DeliveryOverview(totals[0],totals[1],totals[2],totals[3],slots[0],slots[1],slots[2],slots[3],devices)
+    }
 
     @Synchronized fun status(tenant: String, sender: String, id: String): DeliveryStatus? {
         val expires = db.prepareStatement("SELECT expires FROM messages WHERE tenant=? AND sender=? AND id=?").use { q ->

@@ -65,4 +65,26 @@ class DeliveryStoreTest {
         assertEquals(setOf("a","c"),direct["MOBILE"])
         assertEquals(setOf("b","d"),direct["DESKTOP"])
     }
+    @Test fun overviewCountsSlotsNotDuplicatedCandidates() {
+        val dir=Files.createTempDirectory("delivery-overview")
+        try {
+            DeliveryStore(dir.resolve("q.db"),100000,retentionMs=100).use { s ->
+                val m=DeliveryMessage(UUID.randomUUID().toString(),"family","sender",DestinationKind.DIRECT,"Marco",1000)
+                val slots=listOf(DeliverySlot("MOBILE",setOf("p1","p2")),DeliverySlot("DESKTOP",setOf("pc")))
+                assertEquals(AcceptResult.ACCEPTED,s.accept(m,ByteArray(1280),slots,1000))
+                val before=s.overview(1001)
+                assertEquals(2L,before.pendingSlots)
+                assertEquals(3,before.pendingDevices.size)
+                val row=s.pending("family","p1",1001).single()
+                assertTrue(s.acknowledge("family","p1",m.id,row.slot,row.sha256,1002))
+                assertTrue(s.listened("family","p1",m.id,row.slot,1003))
+                val after=s.overview(1004)
+                assertEquals(1L,after.pendingSlots);assertEquals(1L,after.deliveredSlots);assertEquals(1L,after.listenedSlots)
+                assertEquals(listOf("pc"),after.pendingDevices.map{it.deviceId})
+                assertEquals(1L,s.overview(1100).expiredSlots)
+                assertTrue(s.overview(1100).pendingDevices.isEmpty())
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
 }

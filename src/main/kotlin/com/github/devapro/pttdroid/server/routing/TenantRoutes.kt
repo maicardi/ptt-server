@@ -62,7 +62,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
         }
         app.monitor.subscribe(ApplicationStopped) { heartbeat.cancel() }
     }
-    if (archive != null) archiveRoutes(config, store, archive)
+    if (archive != null) archiveRoutes(config, store, archive, delivery)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {
