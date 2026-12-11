@@ -448,6 +448,14 @@ internal class TenantStore(private val config: ServerConfig, private val archive
 
     /** Called only inside deliveryAuthorized, which already owns the tenant mutex. */
     internal suspend fun deliveryEpochLocked(id: String, channel: Int): Long? = space(id).directory.deliveryEpoch(channel)
+    internal fun deliveryArchiveLocked(message:com.github.devapro.pttdroid.server.delivery.DeliveryMessage):com.github.devapro.pttdroid.server.archive.ArchiveRecord? {
+        val service=archive ?: return null
+        val direct=message.kind==com.github.devapro.pttdroid.server.delivery.DestinationKind.DIRECT
+        if(direct && !service.directEnabled) return null
+        val channel=if(direct) 0 else message.destination.toInt()
+        return com.github.devapro.pttdroid.server.archive.ArchiveRecord(message.id,message.createdAt,tenantId=message.tenantId,tenantName=tenant(message.tenantId).name,
+            channelId=channel,channelName=if(direct) "" else space(message.tenantId).directory.archiveName(channel),deviceId=message.senderId,senderName=message.senderName.orEmpty(),codec="pcm16le",kind=message.kind.name,recipient=if(direct) message.destination else null)
+    }
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
         membership(actor(token), id); space(id).directory.catalog()

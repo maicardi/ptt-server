@@ -117,7 +117,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
                         if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null && !store.hasDirectReservation(id)) null
-                        else store.accept(message,pcm,slots,now)
+                        else store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message))
                     }
                 }
                 when(result) {
@@ -158,7 +158,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                             val present=store.groupPresenceAt(call.tenant(),channel,at,config.deliveryGroupGraceMinutes*60000L,epoch)
                                 .filter { it.id in authorized }
                             val slots=RecipientPolicy.group(present,actor,message.senderName.orEmpty(),at,config.deliveryGroupGraceMinutes*60000L)
-                            store.accept(message,pcm,slots,now)
+                            store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message))
                         }
                     }
                 }

@@ -19,6 +19,7 @@ internal data class DeliveryMessage(
     val pendingSlots:Long,val deliveredSlots:Long,val listenedSlots:Long,val expiredSlots:Long,
     val pendingDevices:List<PendingDeviceOverview>,
 )
+internal data class ArchiveWork(val record:com.github.devapro.pttdroid.server.archive.ArchiveRecord,val pcm:ByteArray)
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
 
 /**
@@ -56,6 +57,8 @@ internal class DeliveryStore(
                 var found=false; while(r.next()) if(r.getString("name")==column) found=true; found
             }
             if(!hasColumn("messages","access_epoch")) s.execute("ALTER TABLE messages ADD COLUMN access_epoch INTEGER")
+            if(!hasColumn("messages","archive_metadata")) s.execute("ALTER TABLE messages ADD COLUMN archive_metadata TEXT")
+            s.execute("CREATE INDEX IF NOT EXISTS archive_pending ON messages(kind,accepted) WHERE archive_metadata IS NOT NULL")
             s.execute("""CREATE TABLE IF NOT EXISTS slots(
                 message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
                 slot TEXT NOT NULL, delivered_by TEXT, delivered_at INTEGER, listened_at INTEGER,
@@ -150,7 +153,7 @@ internal class DeliveryStore(
             }
         }
 
-    @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long): AcceptResult {
+    @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long, archiveRecord:com.github.devapro.pttdroid.server.archive.ArchiveRecord?=null): AcceptResult {
         require(UUID.fromString(message.id).toString() == message.id)
         require(message.tenantId.isNotBlank() && message.senderId.isNotBlank() && message.destination.isNotBlank())
         require(pcm.isNotEmpty() && pcm.size % 2 == 0 && pcm.size.toLong() <= maxDurationMs * 32)
@@ -178,6 +181,12 @@ internal class DeliveryStore(
                 q.setString(4,message.kind.name); q.setString(5,message.destination); q.setLong(6,message.createdAt)
                 q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
                 q.setBytes(11,pcm); q.setString(12,message.senderName); if(message.accessEpoch==null) q.setNull(13,java.sql.Types.BIGINT) else q.setLong(13,message.accessEpoch); q.executeUpdate()
+            }
+            if(archiveRecord!=null) {
+                require(archiveRecord.id==message.id && archiveRecord.tenantId==message.tenantId && archiveRecord.deviceId==message.senderId && archiveRecord.kind==message.kind.name)
+                db.prepareStatement("UPDATE messages SET archive_metadata=? WHERE id=?").use { q ->
+                    q.setString(1,kotlinx.serialization.json.Json.encodeToString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),archiveRecord));q.setString(2,message.id);q.executeUpdate()
+                }
             }
             for (slot in effectiveSlots) {
                 db.prepareStatement("INSERT INTO slots(message,slot) VALUES(?,?)").use { q ->
@@ -429,6 +438,12 @@ internal class DeliveryStore(
         }
         return DeliveryStatus(id,expires,rows)
     }
+
+    /** Independent archive import journal, committed with the original delivery payload. */
+    @Synchronized fun nextArchive(kind:DestinationKind,now:Long):ArchiveWork? = db.prepareStatement("SELECT archive_metadata,pcm FROM messages WHERE kind=? AND archive_metadata IS NOT NULL AND pcm IS NOT NULL AND expires>? ORDER BY accepted,id LIMIT 1").use { q ->
+        q.setString(1,kind.name);q.setLong(2,now);q.executeQuery().use { r -> if(r.next()) ArchiveWork(kotlinx.serialization.json.Json.decodeFromString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),r.getString(1)),r.getBytes(2)) else null }
+    }
+    @Synchronized fun archiveImported(id:String) { db.prepareStatement("UPDATE messages SET archive_metadata=NULL WHERE id=?").use { q->q.setString(1,id);q.executeUpdate() } }
 
     /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
     @Synchronized fun expireAudio(now: Long): Int {

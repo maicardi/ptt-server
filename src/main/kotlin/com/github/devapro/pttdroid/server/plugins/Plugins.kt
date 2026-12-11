@@ -77,7 +77,7 @@ fun Application.pttModule(
     if (config.archiveEnabled && archive == null) log.warn("Archive not active: verify explicit user-information confirmation and persistent storage")
     if (archive != null) {
         install(PartialContent)
-        monitor.subscribe(ApplicationStopped) { archive.close() }
+        // Closed after the delivery archive worker has been stopped below.
     }
     val delivery = if (config.multiTenantEnabled && config.deliveryEnabled && config.deliveryUsersInformed) {
         val root = Path.of(config.tenantDataDir).toAbsolutePath()
@@ -97,7 +97,28 @@ fun Application.pttModule(
                 delay(60_000)
             }
         }
-        monitor.subscribe(ApplicationStopped) { cleanup.cancel(); delivery.close() }
+        val archiveWorker=archive?.let { service -> launch(Dispatchers.IO) {
+            var lastExpiry=0L
+            while(isActive) {
+                var worked=false
+                try {
+                    val now=System.currentTimeMillis()
+                    if(now-lastExpiry>=60_000) { service.expire(now);lastExpiry=now }
+                    for(kind in com.github.devapro.pttdroid.server.delivery.DestinationKind.entries) {
+                        if(kind==com.github.devapro.pttdroid.server.delivery.DestinationKind.DIRECT && !service.directEnabled) continue
+                        val item=delivery.nextArchive(kind,now) ?: continue
+                        if(service.importCanonical(item.record,item.pcm)) { delivery.archiveImported(item.record.id);worked=true }
+                    }
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) { log.error("Archive import failed",e) }
+                delay(if(worked) 100 else 2000)
+            }
+        } }
+        monitor.subscribe(ApplicationStopped) { runBlocking { archiveWorker?.cancelAndJoin();cleanup.cancelAndJoin() };archive?.close();delivery.close() }
+    }
+    if(delivery==null && archive!=null) {
+        val expiry=launch(Dispatchers.IO) { while(isActive) { try { archive.expire(System.currentTimeMillis()) } catch(e:Exception) { log.error("Archive expiry failed",e) };delay(60_000) } }
+        monitor.subscribe(ApplicationStopped) { runBlocking { expiry.cancelAndJoin() };archive.close() }
     }
     routing {
         if (config.multiTenantEnabled) {
