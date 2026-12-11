@@ -60,6 +60,8 @@ internal class DeliveryStore(
                 message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
                 slot TEXT NOT NULL, delivered_by TEXT, delivered_at INTEGER, listened_at INTEGER,
                 PRIMARY KEY(message,slot))""")
+            if(!hasColumn("slots","preferred_device")) s.execute("ALTER TABLE slots ADD COLUMN preferred_device TEXT")
+            if(!hasColumn("slots","prefer_until")) s.execute("ALTER TABLE slots ADD COLUMN prefer_until INTEGER NOT NULL DEFAULT 0")
             s.execute("""CREATE TABLE IF NOT EXISTS candidates(
                 message TEXT NOT NULL, slot TEXT NOT NULL, device TEXT NOT NULL,
                 PRIMARY KEY(message,slot,device),
@@ -69,6 +71,9 @@ internal class DeliveryStore(
                 id TEXT PRIMARY KEY, tenant TEXT NOT NULL, sender TEXT NOT NULL,
                 destination TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
                 slots TEXT NOT NULL)""")
+            s.execute("""CREATE TABLE IF NOT EXISTS direct_preview_preferences(
+                message TEXT NOT NULL REFERENCES direct_starts(id) ON DELETE CASCADE,
+                slot TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY(message,slot))""")
             s.execute("""CREATE TABLE IF NOT EXISTS group_presence(
                 session TEXT PRIMARY KEY, tenant TEXT NOT NULL, channel INTEGER NOT NULL,
                 device TEXT NOT NULL, nickname TEXT NOT NULL, receive_only INTEGER NOT NULL,
@@ -113,6 +118,24 @@ internal class DeliveryStore(
     }
 
     @Synchronized fun hasDirectReservation(id:String):Boolean = db.prepareStatement("SELECT 1 FROM direct_starts WHERE id=?").use {q->q.setString(1,id);q.executeQuery().use {it.next()}}
+
+    /** An offered live preview gives its device a short opportunity to persist and ACK.
+     * This is neither delivery nor playback. A lost/revoked device cannot block the slot
+     * indefinitely; all original candidates become eligible after the preference window.
+     * Called under the same authorization lock as start and upload.
+     */
+    @Synchronized fun preferDirectPreview(message:DeliveryMessage,preferred:Map<String,String>,now:Long) = transaction {
+        val reserved=reservedSlots(message,now) ?: return@transaction
+        val valid=reserved.associateBy { it.key }
+        db.prepareStatement("INSERT OR IGNORE INTO direct_preview_preferences VALUES(?,?,?)").use { q ->
+            for((slot,device) in preferred) {
+                if(device !in valid[slot]?.candidates.orEmpty()) continue
+                q.setString(1,message.id);q.setString(2,slot);q.setString(3,device);q.addBatch()
+            }
+            q.executeBatch()
+        }
+        Unit
+    }
 
     /** Null means an offline-origin message; a mismatched reservation is a conflict. */
     private fun reservedSlots(message:DeliveryMessage,now:Long):List<DeliverySlot>? =
@@ -165,6 +188,13 @@ internal class DeliveryStore(
                     q.executeBatch()
                 }
             }
+            if(fixed!=null) {
+                db.prepareStatement("""UPDATE slots SET preferred_device=(SELECT p.device FROM direct_preview_preferences p
+                    WHERE p.message=slots.message AND p.slot=slots.slot), prefer_until=?
+                    WHERE message=?""").use { q ->
+                    q.setLong(1,now+30_000L);q.setString(2,message.id);q.executeUpdate()
+                }
+            }
             db.prepareStatement("DELETE FROM direct_starts WHERE id=?").use { q -> q.setString(1,message.id);q.executeUpdate() }
             AcceptResult.ACCEPTED
         }
@@ -176,16 +206,18 @@ internal class DeliveryStore(
             FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
+            AND (s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)
             ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
-            q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setInt(4,limit.coerceIn(1,100))
+            q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setLong(4,now); q.setInt(5,limit.coerceIn(1,100))
             q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10),r.getLong(11).let { if(r.wasNull()) null else it })) } }
         }
 
     @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
         db.prepareStatement("""SELECT m.pcm FROM messages m JOIN slots s ON s.message=m.id
             JOIN candidates c ON c.message=s.message AND c.slot=s.slot
-            WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND s.delivered_by IS NULL AND m.expires>?""").use { q ->
-            q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setLong(5,now)
+            WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND s.delivered_by IS NULL AND m.expires>?
+            AND (s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)""").use { q ->
+            q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setLong(5,now); q.setLong(6,now)
             q.executeQuery().use { r -> if(r.next()) r.getBytes(1) else null }
         }
 
@@ -194,8 +226,9 @@ internal class DeliveryStore(
         transaction {
             val eligible = db.prepareStatement("""SELECT s.delivered_by,m.expires FROM slots s
                 JOIN messages m ON m.id=s.message JOIN candidates c ON c.message=s.message AND c.slot=s.slot
-                WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND m.sha=?""").use { q ->
-                q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setString(5,sha256)
+                WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND m.sha=?
+                AND (s.delivered_by IS NOT NULL OR s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)""").use { q ->
+                q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setString(5,sha256); q.setLong(6,now)
                 q.executeQuery().use { r -> if(r.next()) Pair(r.getString(1),r.getLong(2)) else null }
             } ?: return@transaction false
             if (eligible.first != null) return@transaction eligible.first == device

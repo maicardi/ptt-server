@@ -57,4 +57,35 @@ class DirectLiveHubTest {
             }
         } finally { dir.toFile().deleteRecursively() }
     }
+    @Test fun livePreferenceSurvivesRestartButNeverReplacesDurableAck() {
+        val dir=Files.createTempDirectory("direct-preference")
+        try {
+            val m=DeliveryMessage(UUID.randomUUID().toString(),"family","tx",DestinationKind.DIRECT,"marco",1000)
+            val pcm=ByteArray(1280)
+            val slots=listOf(DeliverySlot("MOBILE",setOf("p1","p2")),DeliverySlot("DESKTOP",setOf("pc")))
+            DeliveryStore(dir.resolve("q.db"),100000).use { s ->
+                assertTrue(s.reserveDirect(m,slots,1000))
+                s.preferDirectPreview(m,mapOf("MOBILE" to "p1","DESKTOP" to "intruder"),1001)
+            }
+            DeliveryStore(dir.resolve("q.db"),100000).use { s ->
+                assertEquals(AcceptResult.ACCEPTED,s.accept(m,pcm,slots,2000))
+                assertNull(s.status("family","tx",m.id)!!.slots.first{it.slot=="MOBILE"}.deliveredBy)
+                val p1=s.pending("family","p1",2001).single()
+                assertTrue(s.pending("family","p2",2001).isEmpty())
+                assertNull(s.payload("family","p2",m.id,"MOBILE",2001))
+                assertFalse(s.acknowledge("family","p2",m.id,"MOBILE",p1.sha256,2001))
+                assertTrue(s.pending("family","pc",2001).isNotEmpty())
+            }
+            DeliveryStore(dir.resolve("q.db"),100000).use { s ->
+                assertTrue(s.pending("family","p2",31999).isEmpty())
+                val row=s.pending("family","p2",32000).single()
+                assertContentEquals(pcm,s.payload("family","p2",m.id,"MOBILE",32000))
+                assertTrue(s.acknowledge("family","p2",m.id,"MOBILE",row.sha256,32001))
+                assertFalse(s.acknowledge("family","p1",m.id,"MOBILE",row.sha256,32002))
+                assertTrue(s.acknowledge("family","p2",m.id,"MOBILE",row.sha256,32002))
+                assertEquals("p2",s.status("family","tx",m.id)!!.slots.first{it.slot=="MOBILE"}.deliveredBy)
+            }
+        } finally {dir.toFile().deleteRecursively()}
+    }
+
 }

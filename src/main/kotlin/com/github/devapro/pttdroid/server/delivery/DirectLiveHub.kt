@@ -54,6 +54,10 @@ internal class DirectLiveHub {
         p.sending=Burst(message.id,targets)
         return targets.size
     }
+    @Synchronized fun preferred(p:Peer,slots:List<DeliverySlot>):Map<String,String> {
+        val targets=p.sending?.targets.orEmpty().map { it.device }.toSet()
+        return slots.mapNotNull { slot -> slot.candidates.firstOrNull { it in targets }?.let { slot.key to it } }.toMap()
+    }
     @Synchronized fun frame(p:Peer,packet:DirectLivePacket,authorized:Set<String>,maxFrames:Int):Boolean {
         val burst=p.sending ?: return false
         if(packet.id!=burst.id || packet.sequence!=burst.frames || burst.frames>=maxFrames) {end(p);return false}
@@ -115,7 +119,11 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                                 val slots=RecipientPolicy.direct(devices,actor,dest)
                                 val message=DeliveryMessage(p.id,tenant,actor,DestinationKind.DIRECT,dest,p.createdAt,devices.first{it.id==actor}.nickname)
                                 if(slots.isEmpty() || !store.reserveDirect(message,slots,System.currentTimeMillis())) -1
-                                else hub.start(peer,message,slots)
+                                else {
+                                    val count=hub.start(peer,message,slots)
+                                    if(count>0) store.preferDirectPreview(message,hub.preferred(peer,slots),System.currentTimeMillis())
+                                    count
+                                }
                             }
                         }
                         if(!peer.queue.trySend(DirectLivePacket("started",p.id,recipients=n)).isSuccess) break
