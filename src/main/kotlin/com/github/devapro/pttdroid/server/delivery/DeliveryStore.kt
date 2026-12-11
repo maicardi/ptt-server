@@ -371,6 +371,13 @@ internal class DeliveryStore(
             } else null }
         }
 
+    /** Recent group-radio activity for authorized contact-list presentation only. */
+    @Synchronized fun recentPresence(tenant:String,since:Long):Map<String,Long> =
+        db.prepareStatement("SELECT device,max(last_seen) FROM group_presence WHERE tenant=? AND last_seen>=? GROUP BY device").use { q ->
+            q.setString(1,tenant);q.setLong(2,since)
+            q.executeQuery().use { r -> buildMap { while(r.next()) put(r.getString(1),r.getLong(2)) } }
+        }
+
     @Synchronized fun prunePresence(before: Long): Int =
         db.prepareStatement("DELETE FROM group_presence WHERE left_at IS NOT NULL AND left_at<?").use { q ->
             q.setLong(1,before);q.executeUpdate()

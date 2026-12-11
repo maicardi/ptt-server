@@ -17,7 +17,8 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 
-@Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean)
+@Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean,
+    val presenceKnown:Boolean=true,val mobileOnline:Boolean=false,val desktopOnline:Boolean=false,val recentlyOffline:Boolean=false)
 @Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
@@ -76,10 +77,18 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             call.respond(HttpStatusCode.NoContent)
         } }
         get("/contacts") { call.deliveryChecked {
-            val contacts = authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
-                devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
-                    DirectContact(group.first().nickname,group.any { it.deviceClass==DeviceClass.MOBILE },group.any { it.deviceClass==DeviceClass.DESKTOP })
-                }.sortedBy { RecipientPolicy.normalize(it.nickname) }
+            val contacts = withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
+                    val now=System.currentTimeMillis()
+                    val (directOnline,directRecent)=liveHub.presence(call.tenant(),now)
+                    val recent=store.recentPresence(call.tenant(),now-RecipientPolicy.DEFAULT_GRACE_MS)
+                    devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
+                        val online=group.filter { it.listening || it.id in directOnline }
+                        DirectContact(group.first().nickname,group.any { it.deviceClass==DeviceClass.MOBILE },group.any { it.deviceClass==DeviceClass.DESKTOP },
+                            mobileOnline=online.any { it.deviceClass==DeviceClass.MOBILE },desktopOnline=online.any { it.deviceClass==DeviceClass.DESKTOP },
+                            recentlyOffline=online.isEmpty() && group.any { it.id in recent || it.id in directRecent })
+                    }.sortedWith(compareBy<DirectContact>({ if(it.mobileOnline || it.desktopOnline) 0 else if(it.recentlyOffline) 1 else 2 },{RecipientPolicy.normalize(it.nickname)}))
+                }
             }
             call.respond(contacts)
         } }

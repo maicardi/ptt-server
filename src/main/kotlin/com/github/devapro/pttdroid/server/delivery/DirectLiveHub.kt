@@ -28,6 +28,12 @@ internal class DirectLiveHub {
     }
     internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0)
     private val peers=mutableMapOf<Pair<String,String>,Peer>()
+    private val recentlySeen=mutableMapOf<Pair<String,String>,Long>()
+    @Synchronized fun presence(tenant:String,now:Long):Pair<Set<String>,Map<String,Long>> {
+        recentlySeen.entries.removeAll { now-it.value>RecipientPolicy.DEFAULT_GRACE_MS }
+        return peers.keys.filter { it.first==tenant }.map { it.second }.toSet() to
+            recentlySeen.filterKeys { it.first==tenant }.mapKeys { it.key.second }
+    }
     @Synchronized fun attach(tenant:String,device:String):Peer {
         val p=Peer(tenant,device)
         peers[tenant to device]?.let(::detach)
@@ -36,7 +42,13 @@ internal class DirectLiveHub {
     }
     @Synchronized fun detach(p:Peer) {
         end(p)
-        if(peers[p.tenant to p.device]===p) peers.remove(p.tenant to p.device)
+        if(peers[p.tenant to p.device]===p) {
+            peers.remove(p.tenant to p.device)
+            val now=System.currentTimeMillis()
+            recentlySeen.entries.removeAll { now-it.value>RecipientPolicy.DEFAULT_GRACE_MS }
+            recentlySeen[p.tenant to p.device]=now
+            if(recentlySeen.size>10000) recentlySeen.minByOrNull { it.value }?.key?.let { recentlySeen.remove(it) }
+        }
         p.queue.cancel()
     }
     @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>):Int {
