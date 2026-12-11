@@ -203,6 +203,47 @@ internal class DeliveryStore(
         }
     }
 
+    /**
+     * Explicit user withdrawal, keyed by an authenticated historical session. A delayed
+     * request never withdraws a newer tuning. Messages already delivered, or recorded before
+     * the withdrawal, are preserved. Pending group slots created during offline grace after
+     * a deliberate departure are removed only if no other eligible tuning covers that instant.
+     */
+    @Synchronized fun withdrawSession(tenant: String, device: String, session: String,
+        requestedAt: Long, now: Long, graceMs: Long): Boolean = transaction {
+        require(requestedAt>=0 && now>=0 && graceMs>=0)
+        val admission=db.prepareStatement("""SELECT channel,receive_only,joined FROM group_presence
+            WHERE tenant=? AND device=? AND session=?""").use { q ->
+            q.setString(1,tenant);q.setString(2,device);q.setString(3,session)
+            q.executeQuery().use { r -> if(r.next()) Triple(r.getInt(1),r.getBoolean(2),r.getLong(3)) else null }
+        } ?: return@transaction false
+        val (channel,rx,joined)=admission
+        val cutoff=requestedAt.coerceIn(joined,now.coerceAtLeast(joined))
+        // Same-channel reconnects older than the nominated session are covered too. A
+        // subsequent explicit reconnect, even before a queued retry arrives, stays subscribed.
+        db.prepareStatement("""UPDATE group_presence SET withdrawn_at=CASE WHEN withdrawn_at IS NULL
+            THEN ? ELSE min(withdrawn_at,?) END
+            WHERE tenant=? AND device=? AND channel=? AND receive_only=? AND joined<=?
+            AND (joined<? OR session=?)""").use { q ->
+            q.setLong(1,cutoff);q.setLong(2,cutoff);q.setString(3,tenant);q.setString(4,device)
+            q.setInt(5,channel);q.setBoolean(6,rx);q.setLong(7,joined);q.setLong(8,joined);q.setString(9,session)
+            q.executeUpdate()
+        }
+        // A later successful admission may still qualify. Only remove this device's own
+        // unacknowledged group slot when no eligible row remains; direct slots are untouched.
+        db.prepareStatement("""DELETE FROM slots WHERE delivered_by IS NULL AND slot=?
+            AND message IN (SELECT m.id FROM messages m WHERE m.tenant=? AND m.kind='GROUP'
+            AND m.destination=? AND m.created>=?
+            AND NOT EXISTS (SELECT 1 FROM group_presence p WHERE p.tenant=m.tenant
+                AND p.channel=? AND p.device=? AND p.access_epoch=m.access_epoch
+                AND p.joined<=m.created AND (p.withdrawn_at IS NULL OR p.withdrawn_at>m.created)
+                AND (p.left_at IS NULL OR p.left_at>=m.created-?)))""").use { q ->
+            q.setString(1,"device:"+device);q.setString(2,tenant);q.setString(3,channel.toString())
+            q.setLong(4,cutoff);q.setInt(5,channel);q.setString(6,device);q.setLong(7,graceMs);q.executeUpdate()
+        }
+        true
+    }
+
     /** Historical recipient lookup, not current socket presence. Authorization/PIN checks
      * at acceptance and download remain the responsibility of the eventual group API.
      */

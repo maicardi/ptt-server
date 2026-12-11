@@ -58,6 +58,21 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             call.respond(DeliveryCapabilities(maxSeconds=config.deliveryMaxSeconds, retentionDays=config.deliveryRetentionDays))
         } }
+        post("/presence/{sessionId}/withdraw") { call.deliveryChecked {
+            val session=call.parameters["sessionId"].orEmpty()
+            require(UUID.fromString(session).toString()==session)
+            val requested=call.request.headers["X-PTT-Withdrawn-Ms"]?.toLongOrNull() ?: throw IllegalArgumentException()
+            require(requested>=0)
+            withContext(Dispatchers.IO) {
+                authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                    store.withdrawSession(call.tenant(),actor,session,requested,System.currentTimeMillis(),
+                        config.deliveryGroupGraceMinutes*60000L)
+                }
+            }
+            // Idempotent, including historical sessions already pruned. Never disclose
+            // whether a session belonging to another device exists.
+            call.respond(HttpStatusCode.NoContent)
+        } }
         get("/contacts") { call.deliveryChecked {
             val contacts = authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                 devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
