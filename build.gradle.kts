@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.github.devapro.pttdroid.server"
-version = "2.3.5"
+version = "2.3.6"
 
 val buildRevision = providers.environmentVariable("GITHUB_SHA").orElse("unknown")
 tasks.processResources {
@@ -32,6 +32,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.slf4j.api)
+    implementation("io.github.jaredmdobson:concentus:1.0.2")
     implementation("org.xerial:sqlite-jdbc:3.54.1.0")
     implementation("io.ktor:ktor-server-partial-content:3.5.2")
     runtimeOnly(libs.logback.classic)
