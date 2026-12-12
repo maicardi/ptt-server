@@ -27,6 +27,14 @@ import javax.crypto.spec.PBEKeySpec
 @Serializable private data class StoredChannel(val id: Int, val name: String = "", val enabled: Boolean = true, val verifier: String = "", val accessEpoch: Long = 0)
 @Serializable private data class StoredDirectory(val revision: Long = 0, val channels: List<StoredChannel> = emptyList())
 
+/** New tenants start with one named channel; explicit disabled rows preserve legacy defaults. */
+internal fun initialTenantChannels(): String = Json { encodeDefaults = true }.encodeToString(
+    StoredDirectory.serializer(),
+    StoredDirectory(channels = (1..TENANT_CHANNELS).map { id ->
+        StoredChannel(id, name = if (id == 1) "Canale 1" else "", enabled = id == 1)
+    }),
+)
+
 internal fun secretEquals(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
 /** One lock serializes validation + admission with edits + immediate revocation. */
