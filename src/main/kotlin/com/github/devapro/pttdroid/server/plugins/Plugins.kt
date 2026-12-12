@@ -129,7 +129,7 @@ fun Application.pttModule(
                 call.response.header("Cache-Control", "no-store")
                 call.respondText("{\"recordingEnabled\":" + (archive != null) + "}", ContentType.Application.Json)
             }
-            tenantRoutes(config, archive, delivery)
+            tenantRoutes(config, archive, delivery,policy)
         } else channelRoutes(config, registry)
     }
 }

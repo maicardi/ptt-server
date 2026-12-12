@@ -235,6 +235,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         elevated.remove(hash(session))
         Unit
     }
+    // Internal only: callers must already hold a verified Super Admin browser session.
+    internal suspend fun webTenants():List<TenantInfo> = lock.withLock { data.tenants }
     suspend fun all(token: String, session: String): List<TenantInfo> = lock.withLock { superAdmin(token, session); data.tenants }
     suspend fun create(token: String, session: String, name: String): TenantInfo = lock.withLock {
         val a = superAdmin(token, session)

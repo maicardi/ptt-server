@@ -88,7 +88,7 @@ private fun ApplicationCall.protect() {
     response.header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 }
 private fun ApplicationCall.cookie(name: String, value: String, age: Int? = null) {
-    response.cookies.append(Cookie(name,value,encoding=CookieEncoding.RAW,maxAge=age,path="/archive",secure=true,httpOnly=true,extensions=mapOf("SameSite" to "Strict")))
+    response.cookies.append(Cookie(name,value,encoding=CookieEncoding.RAW,maxAge=age,path="/",secure=true,httpOnly=true,extensions=mapOf("SameSite" to "Strict")))
 }
 private fun ApplicationCall.mutationAllowed() = request.headers["X-PTT-Archive-Request"]=="1"
 private suspend inline fun <reified T> ApplicationCall.body(): T {
@@ -113,8 +113,8 @@ private fun csvCell(value: Any?): String {
 @Serializable private data class PolicyDashboard(val values:com.github.devapro.pttdroid.server.RuntimePolicyValues,val directArchiveEnabled:Boolean,val deliveryEnabled:Boolean)
 @Serializable private data class DeliveryDashboard(val enabled:Boolean,val summary:com.github.devapro.pttdroid.server.delivery.DeliveryOverview?=null,val maxBytes:Long=0,val retentionDays:Int=0,val maxSeconds:Int=0,val graceMinutes:Int=0)
 
-internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService, delivery:com.github.devapro.pttdroid.server.delivery.DeliveryStore?=null) {
-    val auth=ArchiveAuth(config,service.db)
+internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService?, delivery:com.github.devapro.pttdroid.server.delivery.DeliveryStore?=null, authDb:ArchiveDatabase, policy:com.github.devapro.pttdroid.server.RuntimePolicy) {
+    val auth=ArchiveAuth(config,authDb)
     suspend fun ApplicationCall.principal(touch: Boolean=false): ArchiveBrowser? {
         protect()
         val b=withContext(Dispatchers.IO) { auth.session(request.cookies[TRUST],request.cookies[SESSION],touch) }
@@ -126,15 +126,43 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         if(!mutationAllowed()) { respond(HttpStatusCode.Forbidden); return null }
         return principal(true)
     }
+    suspend fun ApplicationCall.adminAsset(name:String,type:ContentType) {
+        protect()
+        val data=ArchiveService::class.java.getResourceAsStream("/admin/"+name)?.use { it.readBytes() }
+        if(data==null) respond(HttpStatusCode.NotFound) else respondBytes(data,type)
+    }
     suspend fun ApplicationCall.asset(name: String, type: ContentType) {
         protect()
         val data=ArchiveService::class.java.getResourceAsStream("/archive/"+name)?.use { it.readBytes() }
         if(data==null) respond(HttpStatusCode.NotFound) else respondBytes(data,type)
     }
+    get("/admin") { call.respondRedirect("/admin/") }
+    get("/admin/") { call.adminAsset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
+    get("/admin/app.js") { call.adminAsset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
     get("/archive") { call.asset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
     get("/archive/style.css") { call.asset("style.css",ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/archive/app.js") { call.asset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
 
+    val telegram=com.github.devapro.pttdroid.server.admin.TelegramSettings(java.nio.file.Path.of(config.tenantDataDir),config.superAdminToken)
+    route("/admin/api") {
+        get("/overview") {
+            call.principal() ?: return@get
+            call.respond(com.github.devapro.pttdroid.server.admin.AdminOverview(store.webTenants(),service!=null,delivery!=null,telegram.status()))
+        }
+        get("/telegram") { call.principal() ?: return@get;call.respond(telegram.status()) }
+        put("/telegram") {
+            val b=call.writePrincipal() ?: return@put
+            val req=try { call.body<com.github.devapro.pttdroid.server.admin.TelegramUpdate>() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest);return@put }
+            try { withContext(Dispatchers.IO) { telegram.update(req);authDb.audit(b.id,"telegram_update") } } catch(_:IllegalArgumentException) { call.respond(HttpStatusCode.BadRequest);return@put }
+            call.respond(telegram.status())
+        }
+        post("/telegram/test") {
+            val b=call.writePrincipal() ?: return@post
+            if(!withContext(Dispatchers.IO) { telegram.test() }) { call.respond(HttpStatusCode.BadGateway);return@post }
+            withContext(Dispatchers.IO) { authDb.audit(b.id,"telegram_test") }
+            call.respond(HttpStatusCode.NoContent)
+        }
+    }
     route("/archive/api") {
         get("/status") {
             call.protect()
@@ -153,6 +181,8 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             if(!store.verifyArchiveLogin(req.token,known,req.pin)) { call.respond(HttpStatusCode.Forbidden); return@post }
             val pair=withContext(Dispatchers.IO) { auth.open(trust,req.name,!known) }
             if(pair==null) { call.respond(HttpStatusCode.Conflict); return@post }
+            call.response.cookies.append(Cookie(TRUST,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
+            call.response.cookies.append(Cookie(SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
             call.cookie(TRUST,pair.first,TRUST_AGE)
             call.cookie(SESSION,pair.second)
             call.respond(HttpStatusCode.NoContent)
@@ -162,6 +192,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             if(!call.mutationAllowed()) { call.respond(HttpStatusCode.Forbidden); return@post }
             withContext(Dispatchers.IO) { auth.logout(call.request.cookies[SESSION]) }
             call.cookie(SESSION,"",0)
+            call.response.cookies.append(Cookie(SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
             call.respond(HttpStatusCode.NoContent)
         }
         post("/touch") {
@@ -169,61 +200,65 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             call.respond(HttpStatusCode.NoContent)
         }
         get("/records") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@get }
             call.principal() ?: return@get
             val f=call.filters()
             val offset=f["offset"]?.toIntOrNull()?.coerceIn(0,10_000_000) ?: 0
             call.respond(withContext(Dispatchers.IO) { service.db.search(f,50,offset) })
         }
         get("/facets") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@get }
             call.principal() ?: return@get
             call.respond(withContext(Dispatchers.IO) { service.db.facets() })
         }
         get("/stats") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@get }
             call.principal() ?: return@get
             call.respond(withContext(Dispatchers.IO) { service.stats(call.request.queryParameters["kind"]?.takeIf { it in setOf("GROUP","DIRECT") }) })
         }
         get("/policy") {
             call.principal() ?: return@get
-            call.respond(PolicyDashboard(service.policy.current,service.directEnabled,delivery!=null))
+            call.respond(PolicyDashboard(policy.current,(service?.directEnabled==true),delivery!=null))
         }
         put("/policy") {
             val b=call.writePrincipal() ?: return@put
             val value=try { call.body<com.github.devapro.pttdroid.server.RuntimePolicyValues>().also { it.validate() } } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest);return@put }
-            withContext(Dispatchers.IO) { service.policy.update(value);service.db.audit(b.id,"policy_update") }
-            call.respond(PolicyDashboard(service.policy.current,service.directEnabled,delivery!=null))
+            withContext(Dispatchers.IO) { policy.update(value);authDb.audit(b.id,"policy_update") }
+            call.respond(PolicyDashboard(policy.current,(service?.directEnabled==true),delivery!=null))
         }
         get("/delivery/stats") {
             call.principal() ?: return@get
             val summary=withContext(Dispatchers.IO) { delivery?.overview(System.currentTimeMillis()) }
-            val limits=service.policy.current
+            val limits=policy.current
             call.respond(DeliveryDashboard(summary!=null,summary,limits.deliveryMaxBytes,limits.deliveryRetentionDays,
                 limits.deliveryMaxSeconds,limits.deliveryGroupGraceMinutes))
         }
         get("/audit") {
             call.principal() ?: return@get
-            call.respond(withContext(Dispatchers.IO) { service.db.audits() })
+            call.respond(withContext(Dispatchers.IO) { authDb.audits() })
         }
         get("/browsers") {
             val b=call.principal() ?: return@get
-            call.respond(withContext(Dispatchers.IO) { BrowserList(b.id,service.db.browsers()) })
+            call.respond(withContext(Dispatchers.IO) { BrowserList(b.id,authDb.browsers()) })
         }
         put("/browsers/{id}") {
             val b=call.writePrincipal() ?: return@put
             val id=call.parameters["id"].orEmpty()
             val req=try { call.body<Rename>() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@put }
             if(!uuid(id) || req.name.trim().length !in 1..64) { call.respond(HttpStatusCode.BadRequest); return@put }
-            withContext(Dispatchers.IO) { service.db.renameBrowser(id,req.name.trim()); service.db.audit(b.id,"browser_rename",id) }
+            withContext(Dispatchers.IO) { authDb.renameBrowser(id,req.name.trim()); authDb.audit(b.id,"browser_rename",id) }
             call.respond(HttpStatusCode.NoContent)
         }
         delete("/browsers/{id}") {
             val b=call.writePrincipal() ?: return@delete
             val id=call.parameters["id"].orEmpty()
             if(!uuid(id)) { call.respond(HttpStatusCode.BadRequest); return@delete }
-            withContext(Dispatchers.IO) { auth.revoke(id); service.db.audit(b.id,"browser_revoke",id) }
+            withContext(Dispatchers.IO) { auth.revoke(id); authDb.audit(b.id,"browser_revoke",id) }
             if(id==b.id) { call.cookie(TRUST,"",0); call.cookie(SESSION,"",0) }
             call.respond(HttpStatusCode.NoContent)
         }
         get("/audio/{id}") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@get }
             val b=call.principal(true) ?: return@get
             val id=call.parameters["id"].orEmpty()
             if(!uuid(id)) { call.respond(HttpStatusCode.NotFound); return@get }
@@ -233,22 +268,24 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             val file=service.path(r).toFile()
             if(!file.isFile) { call.respond(HttpStatusCode.NotFound); return@get }
             val download=call.request.queryParameters["download"]=="1"
-            withContext(Dispatchers.IO) { service.db.audit(b.id,if(download) "download" else "play",id) }
+            withContext(Dispatchers.IO) { authDb.audit(b.id,if(download) "download" else "play",id) }
             if(download) call.response.header(HttpHeaders.ContentDisposition,ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName,filename(r)).toString())
             call.respond(LocalFileContent(file,ContentType.parse(if(r.codec=="opus") "audio/ogg" else "audio/wav")))
         }
         post("/delete") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@post }
             val b=call.writePrincipal() ?: return@post
             val ids=try { call.body<Ids>().ids.distinct() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
             if(ids.size !in 1..100 || ids.any { !uuid(it) }) { call.respond(HttpStatusCode.BadRequest); return@post }
             val count=withContext(Dispatchers.IO) {
-                ids.count { id -> service.delete(id).also { if(it) service.db.audit(b.id,"delete",id) } }
+                ids.count { id -> service.delete(id).also { if(it) authDb.audit(b.id,"delete",id) } }
             }
             call.respond(Count(count))
         }
         get("/csv") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@get }
             val b=call.principal(true) ?: return@get
-            val page=withContext(Dispatchers.IO) { service.db.search(call.filters(),10000,0).also { service.db.audit(b.id,"csv",it.records.size.toString()) } }
+            val page=withContext(Dispatchers.IO) { service.db.search(call.filters(),10000,0).also { authDb.audit(b.id,"csv",it.records.size.toString()) } }
             val csv=buildString {
                 appendLine("id,startedUtc,tenant,channel,channelName,sender,durationMs,codec,status,peers,kind,recipient")
                 page.records.forEach { r ->
@@ -259,12 +296,13 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             call.respondText(csv,ContentType.parse("text/csv; charset=utf-8"))
         }
         post("/zip") {
+            val service=service ?: run { call.protect();call.respond(HttpStatusCode.NotFound);return@post }
             val b=call.writePrincipal() ?: return@post
             val ids=try { call.body<Ids>().ids.distinct() } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
             if(ids.size !in 1..100 || ids.any { !uuid(it) }) { call.respond(HttpStatusCode.BadRequest); return@post }
             val records=withContext(Dispatchers.IO) { ids.mapNotNull { service.db.get(it) }.filter { playable(it) && Files.isRegularFile(service.path(it)) } }
             if(records.isEmpty() || records.sumOf { it.sizeBytes }>250_000_000L) { call.respond(HttpStatusCode.BadRequest); return@post }
-            withContext(Dispatchers.IO) { records.forEach { service.db.audit(b.id,"zip_download",it.id) } }
+            withContext(Dispatchers.IO) { records.forEach { authDb.audit(b.id,"zip_download",it.id) } }
             call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"walkie-talkie-archive.zip\"")
             call.respondOutputStream(ContentType.parse("application/zip")) {
                 ZipOutputStream(this).use { zip ->

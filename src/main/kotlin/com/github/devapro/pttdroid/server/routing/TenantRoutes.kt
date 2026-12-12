@@ -53,7 +53,7 @@ private suspend fun ApplicationCall.checked(block: suspend () -> Unit) {
 }
 
 /** Exclusive route set: legacy shared-token routes are not installed when this mode is enabled. */
-internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null, delivery: DeliveryStore? = null) {
+internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? = null, delivery: DeliveryStore? = null, policy:com.github.devapro.pttdroid.server.RuntimePolicy = com.github.devapro.pttdroid.server.RuntimePolicy(config)) {
     val store = TenantStore(config, archive = archive, delivery = delivery)
     if(delivery!=null) {
         val app = application
@@ -62,7 +62,9 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
         }
         app.monitor.subscribe(ApplicationStopped) { heartbeat.cancel() }
     }
-    if (archive != null) archiveRoutes(config, store, archive, delivery)
+    val authDb=archive?.db ?: com.github.devapro.pttdroid.server.archive.ArchiveDatabase(java.nio.file.Path.of(config.tenantDataDir).resolve("admin-auth.db"))
+    if(archive==null) application.monitor.subscribe(ApplicationStopped) { authDb.close() }
+    archiveRoutes(config, store, archive, delivery,authDb,policy)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {
