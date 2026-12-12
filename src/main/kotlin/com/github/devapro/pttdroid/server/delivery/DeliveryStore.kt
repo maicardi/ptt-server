@@ -431,7 +431,7 @@ internal class DeliveryStore(
         val totals=db.prepareStatement("""SELECT count(*),
             coalesce(sum(CASE WHEN expires>? AND (pcm IS NOT NULL OR opus IS NOT NULL) THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN expires<=? THEN 1 ELSE 0 END),0),
-            coalesce(sum(CASE WHEN pcm IS NOT NULL THEN bytes ELSE 0 END),0) FROM messages""").use { q ->
+            coalesce(sum(CASE WHEN (pcm IS NOT NULL OR opus IS NOT NULL) THEN bytes ELSE 0 END),0) FROM messages""").use { q ->
             q.setLong(1,now);q.setLong(2,now)
             q.executeQuery().use { r -> r.next();LongArray(4){r.getLong(it+1)} }
         }
