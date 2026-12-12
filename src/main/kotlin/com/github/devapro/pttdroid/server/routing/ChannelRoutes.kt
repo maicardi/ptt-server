@@ -128,8 +128,11 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     config: ServerConfig,
     admit: suspend (Int, String?, PttSession, (com.github.devapro.pttdroid.server.domain.PttChannel?) -> Unit) -> String?,
     leave: suspend (Int, String) -> Unit,
+    guestChannel: Int? = null,
+    guestName: String? = null,
+    guestPin: String? = null,
 ) {
-    val requestedVersion = call.request.queryParameters["v"]
+    val requestedVersion = if (guestChannel != null) "1" else call.request.queryParameters["v"]
     val version = requestedVersion?.toIntOrNull() ?: 1
     if ((requestedVersion != null && requestedVersion.toIntOrNull() == null) || version !in 1..PROTOCOL_VERSION) {
         rejectHandshake(
@@ -139,11 +142,11 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         return
     }
 
-    val negotiatedVersion = if (version == 2 || call.request.headers["X-PTT-Protocol"] == "2") 2 else 1
+    val negotiatedVersion = if (guestChannel == null && (version == 2 || call.request.headers["X-PTT-Protocol"] == "2")) 2 else 1
 
     // The old server routed /channel/* and never read the wildcard, so every client on
     // every channel shared one global broadcast group. Parse and validate it properly.
-    val channelId = call.parameters["channelId"]?.toIntOrNull()
+    val channelId = guestChannel ?: call.parameters["channelId"]?.toIntOrNull()
     if (channelId == null || channelId !in config.channelRange) {
         rejectHandshake(
             ErrorCodes.INVALID_CHANNEL,
@@ -154,7 +157,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
 
     val session = PttSession(
         id = UUID.randomUUID().toString(),
-        name = call.request.queryParameters["name"]
+        name = guestName ?: call.request.queryParameters["name"]
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.take(MAX_NAME_LENGTH)
@@ -162,11 +165,11 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         queueCapacity = config.outboundQueueSize,
         onRevoked = { coroutineContext[Job]?.cancel() },
         protocolVersion = negotiatedVersion,
-        ignoreSameName = call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
-        receiveOnly = config.multiTenantEnabled && call.request.headers["X-PTT-Receive-Only"] == "1",
+        ignoreSameName = guestChannel == null && call.request.headers["X-PTT-Ignore-Same-Name"] == "1",
+        receiveOnly = guestChannel == null && config.multiTenantEnabled && call.request.headers["X-PTT-Receive-Only"] == "1",
     )
 
-    session.reliableGroupRequested = call.request.headers["X-PTT-Reliable-Group"] == "1"
+    session.reliableGroupRequested = guestChannel == null && call.request.headers["X-PTT-Reliable-Group"] == "1"
 
     // One writer coroutine per session. Nothing else ever touches this socket's outgoing
     // side, so a stalled or failed write is contained to this session alone.
@@ -186,7 +189,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
 
     try {
     var admitted: com.github.devapro.pttdroid.server.domain.PttChannel? = null
-    val denied = admit(channelId, call.request.headers["X-PTT-Channel-Pin"], session) { admitted = it }
+    val denied = admit(channelId, if (guestChannel != null) guestPin else call.request.headers["X-PTT-Channel-Pin"], session) { admitted = it }
     if (denied != null) {
         session.closeQueue()
         writer.cancel()
