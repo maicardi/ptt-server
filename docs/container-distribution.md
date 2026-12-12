@@ -1,6 +1,6 @@
 # Container distribution
 
-The stable branch feature/multitenant publishes the tested Linux AMD64 Docker image to ghcr.io/maicardi/ptt-server. Development branches run CI without publishing. The package must remain private until the identity and authorization migration is complete; verify package visibility and repository access in GitHub Packages before enabling production pulls.
+The stable branch feature/multitenant publishes the tested Linux AMD64 Docker image to ghcr.io/maicardi/walkie-talkie-server. Development branches run CI without publishing. The package must remain private until the identity and authorization migration is complete; verify package visibility and repository access in GitHub Packages before enabling production pulls.
 
 Tags: latest (stable channel), sha-<full commit> (traceability). Version tags and immutable digest pinning for production rollout will be added when server release version metadata is defined.
 

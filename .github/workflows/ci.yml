@@ -84,7 +84,7 @@ jobs:
         if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          image=ghcr.io/maicardi/ptt-server
+          image=ghcr.io/maicardi/walkie-talkie-server
           docker tag "ptt-server:$GITHUB_SHA" "$image:sha-$GITHUB_SHA"
           docker push "$image:sha-$GITHUB_SHA"
           docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
