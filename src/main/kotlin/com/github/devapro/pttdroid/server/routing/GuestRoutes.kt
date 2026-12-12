@@ -11,7 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable internal data class GuestHello(val token: String, val pin: String? = null)
+@Serializable internal data class GuestHello(val token: String, val pin: String? = null,val opus:Boolean=false)
 @Serializable private data class GuestStatus(val invite: GuestInviteInfo, val protectedChannel: Boolean, val directEnabled: Boolean, val archiveEnabled: Boolean)
 internal const val GUEST_HEADER = "X-PTT-Guest"
 internal val guestJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -40,6 +40,7 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
     get("/guest") { call.respondRedirect("/guest/") }
     get("/guest/") { call.asset("index.html", ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
     get("/guest/app.js") { call.asset("app.js", ContentType.parse("application/javascript; charset=utf-8")) }
+    get("/guest/opus.js") { call.asset("opus.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/audio.js") { call.asset("audio.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/style.css") { call.asset("style.css", ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/guest/api/status") {
@@ -61,7 +62,7 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
             relaySocket(config, admit = { id, pin, session, joined ->
                 authority.admitGuest(hello.token, g.tenantId, id, pin, session, joined)
             }, leave = { id, sessionId -> authority.leave(g.tenantId, id, sessionId) },
-                guestChannel = channel, guestName = g.name, guestPin = hello.pin)
+                guestChannel = channel, guestName = g.name, guestPin = hello.pin,guestProtocol=if(hello.opus) 2 else 1)
         }
         close(CloseReason(CloseReason.Codes.NORMAL, "Guest session ended"))
     }
