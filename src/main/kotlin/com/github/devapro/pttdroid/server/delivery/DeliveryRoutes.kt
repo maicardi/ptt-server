@@ -20,7 +20,7 @@ import java.util.UUID
 @Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean,
     val presenceKnown:Boolean,val mobileOnline:Boolean=false,val desktopOnline:Boolean=false,val recentlyOffline:Boolean=false,
     val dndState:String?=null,val dndSinceMs:Long?=null,val directUnheardCount:Int?=null)
-@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true)
+@Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true, val opus:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
 
@@ -33,7 +33,7 @@ private suspend fun ApplicationCall.deliveryChecked(block: suspend () -> Unit) {
     catch (_: IllegalArgumentException) { respond(HttpStatusCode.BadRequest) }
 }
 
-private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeout(30_000) {
+private suspend fun ApplicationCall.boundedAudio(max: Int, codec: String): ByteArray = withTimeout(30_000) {
     val channel = receiveChannel()
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
@@ -44,7 +44,7 @@ private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeou
         if(n > max - out.size()) throw BodyTooLarge()
         out.write(buffer,0,n)
     }
-    out.toByteArray().also { require(it.isNotEmpty() && it.size % 2 == 0) }
+    out.toByteArray().also { require(it.isNotEmpty() && (codec==OPUS_CODEC || it.size % 2 == 0)) }
 }
 
 /** Store-and-forward API. Live transmission reconciliation is not advertised here. */
@@ -116,7 +116,9 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             }
             call.respond(contacts)
         } }
-        put("/direct/{messageId}") { call.deliveryChecked {
+        for(codec in listOf(PCM_CODEC,OPUS_CODEC)) {
+        val prefix=if(codec==OPUS_CODEC) "/opus" else ""
+        put("$prefix/direct/{messageId}") { call.deliveryChecked {
             val id=call.messageId()
             val encoded=call.request.headers["X-PTT-Recipient-Encoded"]
             require(encoded==null || encoded.length<=512)
@@ -129,7 +131,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             if (!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
-                val pcm=call.boundedPcm(store.limits(config).deliveryMaxSeconds*32000)
+                val pcm=call.boundedAudio(store.limits(config).deliveryMaxSeconds*32000,codec)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
                 require(hash==expected)
                 val result=withContext(Dispatchers.IO) {
@@ -141,7 +143,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
                         if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null && !store.hasDirectReservation(id)) null
-                        else store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message))
+                        else store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message),codec)
                     }
                 }
                 when(result) {
@@ -154,7 +156,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
         } }
         // Deferred-only group transmissions. Live burst reconciliation will use a separate
         // negotiated message identifier; never silently upload a live burst twice.
-        put("/group/{channel}/{messageId}") { call.deliveryChecked {
+        put("$prefix/group/{channel}/{messageId}") { call.deliveryChecked {
             val id=call.messageId()
             val channel=call.parameters["channel"]?.toIntOrNull() ?: throw IllegalArgumentException()
             require(channel in 1..20)
@@ -164,7 +166,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
-                val pcm=call.boundedPcm(store.limits(config).deliveryMaxSeconds*32000)
+                val pcm=call.boundedAudio(store.limits(config).deliveryMaxSeconds*32000,codec)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
                 require(hash==expected)
                 val result=withContext(Dispatchers.IO) {
@@ -174,7 +176,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         val epoch=authority.deliveryEpochLocked(call.tenant(),channel) ?: throw TenantDenied()
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.GROUP,channel.toString(),created,
                             devices.first { it.id==actor }.nickname,epoch)
-                        if(store.status(call.tenant(),actor,id)!=null) store.accept(message,pcm,emptyList(),now)
+                        if(store.status(call.tenant(),actor,id)!=null) store.accept(message,pcm,emptyList(),now,codec=codec)
                         else {
                             if(!store.senderTunedAt(call.tenant(),channel,actor,created,epoch)) throw TenantDenied()
                             val at=minOf(created,now)
@@ -182,7 +184,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                             val present=store.groupPresenceAt(call.tenant(),channel,at,store.limits(config).deliveryGroupGraceMinutes*60000L,epoch)
                                 .filter { it.id in authorized }
                             val slots=RecipientPolicy.group(present,actor,message.senderName.orEmpty(),at,store.limits(config).deliveryGroupGraceMinutes*60000L)
-                            store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message))
+                            store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message),codec)
                         }
                     }
                 }
@@ -193,11 +195,12 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                 }
             } finally { permits.release() }
         } }
+        }
         get("/pending") { call.deliveryChecked {
             val pending=withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
                     val epochs=buildMap { for(channel in 1..20) authority.deliveryEpochLocked(call.tenant(),channel)?.let { put(channel,it) } }
-                    store.pending(call.tenant(),actor,System.currentTimeMillis(),groupEpochs=epochs)
+                    store.pending(call.tenant(),actor,System.currentTimeMillis(),groupEpochs=epochs,opus=call.request.headers[DELIVERY_OPUS_HEADER]=="1")
                 }
             }
             call.respond(pending)
@@ -210,7 +213,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
                         val policy=store.destinationPolicy(call.tenant(),id)
                     if(policy!=null && (policy.second==null || authority.deliveryEpochLocked(call.tenant(),policy.first)!=policy.second)) throw TenantDenied()
-                    store.payload(call.tenant(),actor,id,slot,System.currentTimeMillis())
+                    store.payload(call.tenant(),actor,id,slot,System.currentTimeMillis(),opus=call.request.headers[DELIVERY_OPUS_HEADER]=="1")
                     }
                 }
                 if(pcm==null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(pcm,ContentType.Application.OctetStream)
