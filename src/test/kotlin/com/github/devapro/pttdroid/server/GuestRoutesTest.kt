@@ -27,7 +27,14 @@ class GuestRoutesTest {
                     ))
                 }
                 val c = createClient { install(WebSockets) }
-                assertEquals(200, c.get("/guest/").status.value)
+                val page = c.get("/guest/")
+                assertEquals(200, page.status.value)
+                assertTrue(page.bodyAsText().contains("href=\"/guest/icon.svg\""))
+                assertTrue(page.headers["Content-Security-Policy"].orEmpty().contains("img-src 'self'"))
+                val icon = c.get("/guest/icon.svg")
+                assertEquals(200, icon.status.value)
+                assertEquals("image/svg+xml", icon.headers[HttpHeaders.ContentType])
+                assertTrue(icon.bodyAsText().contains("<svg"))
                 assertEquals(200, c.get("/guest/audio.js").status.value)
                 assertEquals(403, c.get("/guest/api/status").status.value)
                 assertEquals(401, c.get("/admin/api/tenants/family/guests").status.value)
