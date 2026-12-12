@@ -160,6 +160,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
     get("/admin") { call.respondRedirect("/admin/") }
     get("/admin/") { call.adminAsset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
     get("/admin/app.js") { call.adminAsset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
+    get("/admin/style.css") { call.adminAsset("style.css",ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/archive") { call.asset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
     get("/archive/style.css") { call.asset("style.css",ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/archive/app.js") { call.asset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
