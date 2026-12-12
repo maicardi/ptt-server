@@ -496,7 +496,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
                 require(target.length in 1..32 && target.none { it.isISOControl() })
                 require(data.devices.none { it.name.trim().equals(name.trim(), ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } })
                 require(data.guests.none { it.tenantId == id && it.active(clock()) && it.name.equals(name.trim(), ignoreCase = true) })
-                require(data.devices.any { it.name.equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } })
+                require(radioDevicesLocked(id).any { it.nickname.trim().equals(target, ignoreCase = true) && it.deviceClass != null })
             }
         }
         val now = clock()
@@ -547,12 +547,12 @@ internal class TenantStore(private val config: ServerConfig, private val archive
 
     internal suspend fun guestStatus(raw: String): Pair<GuestInviteInfo, Boolean> = lock.withLock {
         val g = guestLocked(raw)
-        val protected = if (g.kind == GuestDestination.CHANNEL) {
+        val requiresPin = if (g.kind == GuestDestination.CHANNEL) {
             val channel = space(g.tenantId).directory.catalog().channels.firstOrNull { it.id.toString() == g.destination && it.enabled } ?: throw TenantDenied()
             if (space(g.tenantId).directory.deliveryEpoch(channel.id) != g.channelEpoch) throw TenantDenied()
             false
         } else { if (!directGuestValid(g)) throw TenantDenied(); false }
-        g.info() to protected
+        g.info() to requiresPin
     }
 
     private fun directGuestValid(g: GuestInvite): Boolean =
