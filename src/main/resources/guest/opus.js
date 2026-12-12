@@ -60,20 +60,20 @@ const GuestOpus=(()=>{
         async finish(){await this.codec.flush();if(this.failed||Math.abs(this.frames-this.count*1920)>1)throw Error("Incomplete Opus decoding")}
         close(){if(this.codec.state!=="closed")this.codec.close()}
     }
-    async function probe(){
+    async function probe(diagnostic=()=>{}){
         let enc,dec;
         try{
-            if(typeof AudioEncoder==="undefined"||typeof AudioDecoder==="undefined")return false;
-            if(!(await AudioEncoder.isConfigSupported(encoderConfig)).supported||!(await AudioDecoder.isConfigSupported(decoderConfig)).supported)return false;
+            if(typeof AudioEncoder==="undefined"||typeof AudioDecoder==="undefined"){diagnostic("missing WebCodecs");return false;}
+            const es=await AudioEncoder.isConfigSupported(encoderConfig),ds=await AudioDecoder.isConfigSupported(decoderConfig);diagnostic({es,ds});if(!es.supported||!ds.supported)return false;
             const output=[];let failed=false;
-            enc=new Encoder(p=>output.push(p),()=>{failed=true});
+            enc=new Encoder(p=>{output.push(p);diagnostic({packet:p.length,toc:p[0]})},e=>{failed=true;diagnostic(String(e))});
             for(let i=0;i<3;i++)enc.push(new ArrayBuffer(1280));
             await enc.finish();
-            let frames=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000},()=>{failed=true});
+            let frames=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;diagnostic({frames:pcm.length,rate})},e=>{failed=true;diagnostic(String(e))});
             for(const p of output)dec.push(p);
             await dec.finish();
             return !failed&&output.length===3&&Math.abs(frames-5760)<=1
-        }catch{return false}finally{enc?.close();dec?.close()}
+        }catch(e){diagnostic(String(e));return false}finally{enc?.close();dec?.close()}
     }
     return {Encoder,Decoder,frame,packets,probe,check}
 })();
