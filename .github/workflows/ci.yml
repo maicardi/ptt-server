@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability']
+    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -35,6 +35,13 @@ jobs:
 
       - name: Test offline migration preflight
         run: python3 scripts/test-tenant-migration.py
+
+      - name: Validate browser JavaScript
+        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest'
+        run: |
+          node --check src/main/resources/guest/app.js
+          node --check src/main/resources/guest/audio.js
+          node --check src/main/resources/admin/app.js
 
       - name: Build, test and prepare runtime distribution
         shell: bash
@@ -118,7 +125,7 @@ jobs:
 
       # Never promote a development build to the production channel.
       - name: Authenticate to GHCR
-        if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest') && github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ secrets.GHCR_PAT }}
         run: |
@@ -130,15 +137,20 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u maicardi --password-stdin
 
       - name: Publish tested image by commit and stable tag
-        if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest') && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           image=ghcr.io/maicardi/walkie-talkie-server
           docker tag "ptt-server:$GITHUB_SHA" "$image:sha-$GITHUB_SHA"
           docker push "$image:sha-$GITHUB_SHA"
-          docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
-          docker push "$image:latest"
+          if [ "$GITHUB_REF" = "refs/heads/feature/v2.3.3-web-guest" ]; then
+            docker tag "ptt-server:$GITHUB_SHA" "$image:v2.3.3-rc1"
+            docker push "$image:v2.3.3-rc1"
+          else
+            docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
+            docker push "$image:latest"
+          fi
 
       - name: Log out of GHCR
-        if: always() && github.ref == 'refs/heads/feature/multitenant'
+        if: always() && (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest')
         run: docker logout ghcr.io
