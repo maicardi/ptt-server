@@ -51,6 +51,7 @@ private const val ADMIN_MS = 900_000L
     val invites: List<InviteRecord> = emptyList(),
     val audit: List<AuditEntry> = emptyList(),
     val superPinVerifier: String,
+    val guests: List<GuestInvite> = emptyList(),
 )
 internal class TenantDenied : IllegalStateException()
 internal class TenantConflict : IllegalStateException()
@@ -291,7 +292,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         require(id != FAMILY_TENANT)
         mutate(data.copy(tenants = data.tenants.filterNot { it.id == id },
             devices = data.devices.map { it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) }.filter { it.memberships.isNotEmpty() },
-            invites = data.invites.filterNot { it.tenantId == id }), a, id, "tenant_delete")
+            invites = data.invites.filterNot { it.tenantId == id }, guests = data.guests.filterNot { it.tenantId == id }), a, id, "tenant_delete")
         revokeLive(id, null)
         spaces.remove(id)
         attempts.keys.retainAll(data.devices.map { it.id }.toSet() + "super")
@@ -475,6 +476,52 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         return com.github.devapro.pttdroid.server.archive.ArchiveRecord(message.id,message.createdAt,tenantId=message.tenantId,tenantName=tenant(message.tenantId).name,
             channelId=channel,channelName=if(direct) "" else space(message.tenantId).directory.archiveName(channel),deviceId=message.senderId,senderName=message.senderName.orEmpty(),codec="pcm16le",kind=message.kind.name,recipient=if(direct) message.destination else null)
     }
+
+    suspend fun issueGuest(token: String, session: String, id: String, name: String, kind: GuestDestination, destination: String, hours: Long): IssuedGuestInvite = lock.withLock {
+        val a = admin(token, session, id)
+        require(name.trim().length in 1..32 && name.none { it.isISOControl() })
+        val target = destination.trim()
+        when (kind) {
+            GuestDestination.CHANNEL -> {
+                val channel = target.toIntOrNull()
+                require(channel != null && target == channel.toString() && channel in 1..TENANT_CHANNELS)
+                require(space(id).directory.catalog().channels.any { it.id == channel && it.enabled })
+            }
+            GuestDestination.DIRECT -> {
+                require(target.length in 1..32 && target.none { it.isISOControl() })
+                require(data.devices.any { it.name.equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } })
+            }
+        }
+        val now = clock()
+        val active = data.guests.filter { it.active(now) }
+        if (active.count { it.tenantId == id } >= 100) throw TenantConflict()
+        val raw = secret()
+        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw))
+        mutate(data.copy(guests = active + guest), a, id, "guest_create")
+        IssuedGuestInvite(guest.info(), raw)
+    }
+
+    suspend fun guests(token: String, session: String, id: String): List<GuestInviteInfo> = lock.withLock {
+        admin(token, session, id)
+        data.guests.filter { it.tenantId == id && it.active(clock()) }.map { it.info() }
+    }
+
+    suspend fun revokeGuest(token: String, session: String, id: String, guestId: String) = lock.withLock {
+        val a = admin(token, session, id)
+        if (data.guests.none { it.tenantId == id && it.id == guestId }) throw TenantDenied()
+        mutate(data.copy(guests = data.guests.filterNot { it.tenantId == id && it.id == guestId }), a, id, "guest_revoke")
+        revokeLive(id, guestId)
+    }
+
+    private fun guestLocked(raw: String): GuestInvite {
+        if (raw.length != 43) throw TenantDenied()
+        val h = hash(raw)
+        val g = data.guests.firstOrNull { it.active(clock()) && secretEquals(it.tokenHash, h) } ?: throw TenantDenied()
+        if (tenant(g.tenantId).suspended) throw TenantDenied()
+        return g
+    }
+
+    suspend fun guestInfo(raw: String): GuestInviteInfo = lock.withLock { guestLocked(raw).info() }
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
         membership(actor(token), id); space(id).directory.catalog()
