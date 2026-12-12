@@ -23,8 +23,8 @@ const {chromium}=require("playwright");
     try{globalThis.AudioEncoder=undefined;return await GuestOpus.probe()}
     finally{globalThis.AudioEncoder=original}
    })();
-   const supported=await GuestOpus.probe();
-   if(!supported)return {supported,fallback,available:typeof AudioEncoder!=="undefined"};
+   const diagnostic=[];const supported=await GuestOpus.probe(v=>diagnostic.push(v));
+   if(!supported)return {supported,fallback,available:typeof AudioEncoder!=="undefined",diagnostic};
    const parts=[];let failure=false;
    const encoder=new GuestOpus.Encoder(p=>parts.push(GuestOpus.frame(p)),()=>{failure=true});
    try{
