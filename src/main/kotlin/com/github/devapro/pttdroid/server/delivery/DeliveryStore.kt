@@ -66,6 +66,7 @@ internal class DeliveryStore(
             }
             if(!hasColumn("messages","access_epoch")) s.execute("ALTER TABLE messages ADD COLUMN access_epoch INTEGER")
             if(!hasColumn("messages","archive_metadata")) s.execute("ALTER TABLE messages ADD COLUMN archive_metadata TEXT")
+            if(!hasColumn("messages","archive_retry_at")) s.execute("ALTER TABLE messages ADD COLUMN archive_retry_at INTEGER NOT NULL DEFAULT 0")
             s.execute("CREATE INDEX IF NOT EXISTS archive_pending ON messages(kind,accepted) WHERE archive_metadata IS NOT NULL")
             s.execute("""CREATE TABLE IF NOT EXISTS slots(
                 message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -448,9 +449,10 @@ internal class DeliveryStore(
     }
 
     /** Independent archive import journal, committed with the original delivery payload. */
-    @Synchronized fun nextArchive(kind:DestinationKind,now:Long):ArchiveWork? = db.prepareStatement("SELECT archive_metadata,pcm FROM messages WHERE kind=? AND archive_metadata IS NOT NULL AND pcm IS NOT NULL AND expires>? ORDER BY accepted,id LIMIT 1").use { q ->
-        q.setString(1,kind.name);q.setLong(2,now);q.executeQuery().use { r -> if(r.next()) ArchiveWork(kotlinx.serialization.json.Json.decodeFromString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),r.getString(1)),r.getBytes(2)) else null }
+    @Synchronized fun nextArchive(kind:DestinationKind,now:Long):ArchiveWork? = db.prepareStatement("SELECT archive_metadata,pcm FROM messages WHERE kind=? AND archive_metadata IS NOT NULL AND pcm IS NOT NULL AND expires>? AND archive_retry_at<=? ORDER BY accepted,id LIMIT 1").use { q ->
+        q.setString(1,kind.name);q.setLong(2,now);q.setLong(3,now);q.executeQuery().use { r -> if(r.next()) ArchiveWork(kotlinx.serialization.json.Json.decodeFromString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),r.getString(1)),r.getBytes(2)) else null }
     }
+    @Synchronized fun archiveRetry(id:String,at:Long) { db.prepareStatement("UPDATE messages SET archive_retry_at=? WHERE id=?").use { q->q.setLong(1,at);q.setString(2,id);q.executeUpdate() } }
     @Synchronized fun archiveImported(id:String) { db.prepareStatement("UPDATE messages SET archive_metadata=NULL WHERE id=?").use { q->q.setString(1,id);q.executeUpdate() } }
 
     /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
