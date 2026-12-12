@@ -20,7 +20,7 @@ const {chromium}=require("playwright");
   const json=(data,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(data))};
   const empty=(status=204)=>{res.writeHead(status);res.end()};
   if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
-  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.5",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});
+  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.6",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});
   if(p===prefix+"/channels"&&req.method==="GET")return json(catalog);
   if(p===prefix+"/channels"&&req.method==="PUT"){
    let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);
@@ -59,7 +59,7 @@ const {chromium}=require("playwright");
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));
   page.on("dialog",d=>d.accept());
   await page.goto("http://127.0.0.1:"+server.address().port+"/admin/");
-  await page.locator("#serverVersion").filter({hasText:"v2.3.5"}).waitFor();
+  await page.locator("#serverVersion").filter({hasText:"v2.3.6"}).waitFor();
   assert.equal(await page.locator("#serverRevision").textContent(),"a".repeat(40));
   await page.locator('[data-panel="tenants"]').click();
   const rows=page.locator(".device-table tbody tr");
