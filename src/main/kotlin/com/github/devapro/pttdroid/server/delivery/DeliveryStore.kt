@@ -10,7 +10,7 @@ internal data class DeliveryMessage(
     val id: String, val tenantId: String, val senderId: String,
     val kind: DestinationKind, val destination: String, val createdAt: Long, val senderName: String? = null, val accessEpoch: Long? = null,
 )
-@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false, val accessEpoch: Long? = null)
+@Serializable internal data class PendingDelivery(val id: String, val slot: String, val createdAt: Long, val sha256: String, val bytes: Int, val senderId: String, val destination: String, val kind: String, val senderName: String? = null, val otherClassListened: Boolean = false, val accessEpoch: Long? = null, val codec: String = PCM_CODEC)
 @Serializable internal data class SlotStatus(val slot: String, val deliveredBy: String?, val deliveredAt: Long?, val listenedAt: Long?)
 @Serializable internal data class DeliveryStatus(val id: String, val expiresAt: Long, val slots: List<SlotStatus>)
 @Serializable internal data class PendingDeviceOverview(val tenantId:String,val deviceId:String,val eligibleMessages:Long,val oldestCreatedAt:Long)
@@ -23,7 +23,7 @@ internal data class ArchiveWork(val record:com.github.devapro.pttdroid.server.ar
 internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_EXCEEDED }
 
 /**
- * Independent transactional delivery storage. Complete PCM16LE only, no live relay I/O.
+ * Independent transactional delivery storage. Canonical PCM or framed Opus, no live relay I/O.
  * One payload per message; candidate membership frozen on acceptance. All operations must
  * run on an IO dispatcher, after current authorization is checked by the eventual API.
  * No HTTP routes are exposed by this component.
@@ -65,6 +65,11 @@ internal class DeliveryStore(
                 var found=false; while(r.next()) if(r.getString("name")==column) found=true; found
             }
             if(!hasColumn("messages","access_epoch")) s.execute("ALTER TABLE messages ADD COLUMN access_epoch INTEGER")
+            // Separate BLOB prevents old binaries from ever treating compressed bytes as PCM.
+            if(!hasColumn("messages","codec")) s.execute("ALTER TABLE messages ADD COLUMN codec TEXT NOT NULL DEFAULT 'pcm16le'")
+            if(!hasColumn("messages","opus")) s.execute("ALTER TABLE messages ADD COLUMN opus BLOB")
+            if(!hasColumn("messages","legacy_sha")) s.execute("ALTER TABLE messages ADD COLUMN legacy_sha TEXT")
+            if(!hasColumn("messages","legacy_bytes")) s.execute("ALTER TABLE messages ADD COLUMN legacy_bytes INTEGER")
             if(!hasColumn("messages","archive_metadata")) s.execute("ALTER TABLE messages ADD COLUMN archive_metadata TEXT")
             if(!hasColumn("messages","archive_retry_at")) s.execute("ALTER TABLE messages ADD COLUMN archive_retry_at INTEGER NOT NULL DEFAULT 0")
             s.execute("CREATE INDEX IF NOT EXISTS archive_pending ON messages(kind,accepted) WHERE archive_metadata IS NOT NULL")
@@ -162,39 +167,41 @@ internal class DeliveryStore(
             }
         }
 
-    @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long, archiveRecord:com.github.devapro.pttdroid.server.archive.ArchiveRecord?=null): AcceptResult {
+    @Synchronized fun accept(message: DeliveryMessage, pcm: ByteArray, slots: List<DeliverySlot>, now: Long, archiveRecord:com.github.devapro.pttdroid.server.archive.ArchiveRecord?=null, codec:String=PCM_CODEC): AcceptResult {
         require(UUID.fromString(message.id).toString() == message.id)
         require(message.tenantId.isNotBlank() && message.senderId.isNotBlank() && message.destination.isNotBlank())
-        require(pcm.isNotEmpty() && pcm.size % 2 == 0 && pcm.size.toLong() <= maxDurationMs * 32)
+        require(codec in setOf(PCM_CODEC,OPUS_CODEC) && pcm.isNotEmpty() && pcm.size.toLong() <= maxDurationMs * 32)
         require(slots.size <= 2048 && slots.map { it.key }.distinct().size == slots.size)
         require(slots.all { it.key.isNotBlank() && it.candidates.isNotEmpty() && it.candidates.size <= 2048 && message.senderId !in it.candidates })
         require(now >= 0 && now <= Long.MAX_VALUE - retentionMs)
         val hash = digest(pcm)
         return transaction {
-            val existing = db.prepareStatement("SELECT tenant,sender,kind,destination,created,sha FROM messages WHERE id=?").use { q ->
+            val existing = db.prepareStatement("SELECT tenant,sender,kind,destination,created,sha,codec FROM messages WHERE id=?").use { q ->
                 q.setString(1,message.id)
                 q.executeQuery().use { r ->
                     if (!r.next()) null else if (r.getString(1)==message.tenantId && r.getString(2)==message.senderId &&
                         r.getString(3)==message.kind.name && r.getString(4)==message.destination && r.getLong(5)==message.createdAt &&
-                        r.getString(6)==hash) AcceptResult.ALREADY_ACCEPTED else AcceptResult.CONFLICT
+                        r.getString(6)==hash && r.getString(7)==codec) AcceptResult.ALREADY_ACCEPTED else AcceptResult.CONFLICT
                 }
             }
             if (existing != null) return@transaction existing
+            val audio=DeliveryAudio.inspect(pcm,codec,maxDurationMs)
             val fixed=try { reservedSlots(message,now) } catch(_:IllegalArgumentException) { return@transaction AcceptResult.CONFLICT }
             val effectiveSlots=fixed ?: slots
             if(message.kind==DestinationKind.DIRECT && effectiveSlots.isEmpty()) return@transaction AcceptResult.CONFLICT
-            val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE pcm IS NOT NULL").use { r -> r.next(); r.getLong(1) } }
+            val used = db.createStatement().use { s -> s.executeQuery("SELECT coalesce(sum(bytes),0) FROM messages WHERE (pcm IS NOT NULL OR opus IS NOT NULL)").use { r -> r.next(); r.getLong(1) } }
             if (pcm.size.toLong() > maxBytes - used) return@transaction AcceptResult.QUOTA_EXCEEDED
-            db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name,access_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
+            db.prepareStatement("INSERT INTO messages(id,tenant,sender,kind,destination,created,accepted,expires,sha,bytes,pcm,sender_name,access_epoch,codec,opus,legacy_sha,legacy_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").use { q ->
                 q.setString(1,message.id); q.setString(2,message.tenantId); q.setString(3,message.senderId)
                 q.setString(4,message.kind.name); q.setString(5,message.destination); q.setLong(6,message.createdAt)
                 q.setLong(7,now); q.setLong(8,now+retentionMs); q.setString(9,hash); q.setInt(10,pcm.size)
-                q.setBytes(11,pcm); q.setString(12,message.senderName); if(message.accessEpoch==null) q.setNull(13,java.sql.Types.BIGINT) else q.setLong(13,message.accessEpoch); q.executeUpdate()
+                q.setBytes(11,pcm.takeIf { codec==PCM_CODEC }); q.setString(12,message.senderName); if(message.accessEpoch==null) q.setNull(13,java.sql.Types.BIGINT) else q.setLong(13,message.accessEpoch)
+                q.setString(14,codec); q.setBytes(15,pcm.takeIf { codec==OPUS_CODEC }); q.setString(16,audio.legacySha); q.setInt(17,audio.legacyBytes); q.executeUpdate()
             }
             if(archiveRecord!=null) {
                 require(archiveRecord.id==message.id && archiveRecord.tenantId==message.tenantId && archiveRecord.deviceId==message.senderId && archiveRecord.kind==message.kind.name)
                 db.prepareStatement("UPDATE messages SET archive_metadata=? WHERE id=?").use { q ->
-                    q.setString(1,kotlinx.serialization.json.Json.encodeToString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),archiveRecord));q.setString(2,message.id);q.executeUpdate()
+                    q.setString(1,kotlinx.serialization.json.Json.encodeToString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),archiveRecord.copy(codec=codec)));q.setString(2,message.id);q.executeUpdate()
                 }
             }
             for (slot in effectiveSlots) {
@@ -218,30 +225,30 @@ internal class DeliveryStore(
         }
     }
 
-    @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50, groupEpochs:Map<Int,Long>?=null): List<PendingDelivery> {
+    @Synchronized fun pending(tenant: String, device: String, now: Long, limit: Int = 50, groupEpochs:Map<Int,Long>?=null, opus:Boolean=false): List<PendingDelivery> {
         val policy=if(groupEpochs==null) "" else " AND (m.kind='DIRECT'"+groupEpochs.keys.joinToString(""){" OR (m.destination=? AND m.access_epoch=? AND m.kind='GROUP')"}+")"
-        return db.prepareStatement("""SELECT m.id,s.slot,m.created,m.sha,m.bytes,m.sender,m.destination,m.kind,m.sender_name,
-            CASE WHEN m.kind='DIRECT' THEN EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL) ELSE 0 END,m.access_epoch
+        return db.prepareStatement("""SELECT m.id,s.slot,m.created,${if(opus) "m.sha,m.bytes" else "coalesce(m.legacy_sha,m.sha),coalesce(m.legacy_bytes,m.bytes)"},m.sender,m.destination,m.kind,m.sender_name,
+            CASE WHEN m.kind='DIRECT' THEN EXISTS(SELECT 1 FROM slots other WHERE other.message=m.id AND other.slot<>s.slot AND other.listened_at IS NOT NULL) ELSE 0 END,m.access_epoch,m.codec
             FROM messages m
             JOIN slots s ON s.message=m.id JOIN candidates c ON c.message=s.message AND c.slot=s.slot
-            WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
+            WHERE m.tenant=? AND c.device=? AND s.delivered_by IS NULL AND m.expires>? AND (m.pcm IS NOT NULL OR m.opus IS NOT NULL)
             AND (s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)
             $policy ORDER BY m.created,m.id,s.slot LIMIT ?""").use { q ->
             q.setString(1,tenant); q.setString(2,device); q.setLong(3,now); q.setLong(4,now)
             var idx=5
             groupEpochs?.forEach { (channel,epoch)->q.setString(idx++,channel.toString());q.setLong(idx++,epoch) }
             q.setInt(idx,limit.coerceIn(1,100))
-            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10),r.getLong(11).let { if(r.wasNull()) null else it })) } }
+            q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDelivery(r.getString(1),r.getString(2),r.getLong(3),r.getString(4),r.getInt(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getBoolean(10),r.getLong(11).let { if(r.wasNull()) null else it },if(opus) r.getString(12) else PCM_CODEC)) } }
         }
     }
 
-    @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long): ByteArray? =
-        db.prepareStatement("""SELECT m.pcm FROM messages m JOIN slots s ON s.message=m.id
+    @Synchronized fun payload(tenant: String, device: String, id: String, slot: String, now: Long, opus:Boolean=false): ByteArray? =
+        db.prepareStatement("""SELECT m.pcm,m.opus FROM messages m JOIN slots s ON s.message=m.id
             JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND s.delivered_by IS NULL AND m.expires>?
             AND (s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)""").use { q ->
             q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setLong(5,now); q.setLong(6,now)
-            q.executeQuery().use { r -> if(r.next()) r.getBytes(1) else null }
+            q.executeQuery().use { r -> if(r.next()) r.getBytes(1) ?: r.getBytes(2)?.let { if(opus) it else DeliveryAudio.legacyPcm(it) } else null }
         }
 
     /** Only the first successful ACK wins a slot; repeated ACK by that winner is idempotent. */
@@ -249,9 +256,9 @@ internal class DeliveryStore(
         transaction {
             val eligible = db.prepareStatement("""SELECT s.delivered_by,m.expires FROM slots s
                 JOIN messages m ON m.id=s.message JOIN candidates c ON c.message=s.message AND c.slot=s.slot
-                WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND m.sha=?
+                WHERE m.tenant=? AND c.device=? AND m.id=? AND s.slot=? AND (m.sha=? OR m.legacy_sha=?)
                 AND (s.delivered_by IS NOT NULL OR s.preferred_device IS NULL OR s.preferred_device=c.device OR s.prefer_until<=?)""").use { q ->
-                q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setString(5,sha256); q.setLong(6,now)
+                q.setString(1,tenant); q.setString(2,device); q.setString(3,id); q.setString(4,slot); q.setString(5,sha256); q.setString(6,sha256); q.setLong(7,now)
                 q.executeQuery().use { r -> if(r.next()) Pair(r.getString(1),r.getLong(2)) else null }
             } ?: return@transaction false
             if (eligible.first != null) return@transaction eligible.first == device
@@ -396,7 +403,7 @@ internal class DeliveryStore(
         db.prepareStatement("""SELECT c.device,m.id FROM messages m JOIN slots s ON s.message=m.id
             JOIN candidates c ON c.message=s.message AND c.slot=s.slot
             WHERE m.tenant=? AND m.kind='DIRECT' AND m.expires>? AND s.listened_at IS NULL
-            AND (s.delivered_by=c.device OR (s.delivered_by IS NULL AND m.pcm IS NOT NULL))
+            AND (s.delivered_by=c.device OR (s.delivered_by IS NULL AND (m.pcm IS NOT NULL OR m.opus IS NOT NULL)))
             AND NOT EXISTS(SELECT 1 FROM slots a WHERE a.message=m.id AND a.listened_at IS NOT NULL)
             """).use { q ->
             q.setString(1,tenant);q.setLong(2,now)
@@ -422,14 +429,14 @@ internal class DeliveryStore(
     /** Administrative metadata only. Candidate counts may overlap for a direct slot. */
     @Synchronized fun overview(now:Long):DeliveryOverview {
         val totals=db.prepareStatement("""SELECT count(*),
-            coalesce(sum(CASE WHEN expires>? AND pcm IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN expires>? AND (pcm IS NOT NULL OR opus IS NOT NULL) THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN expires<=? THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN pcm IS NOT NULL THEN bytes ELSE 0 END),0) FROM messages""").use { q ->
             q.setLong(1,now);q.setLong(2,now)
             q.executeQuery().use { r -> r.next();LongArray(4){r.getLong(it+1)} }
         }
         val slots=db.prepareStatement("""SELECT
-            coalesce(sum(CASE WHEN s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL THEN 1 ELSE 0 END),0),
+            coalesce(sum(CASE WHEN s.delivered_by IS NULL AND m.expires>? AND (m.pcm IS NOT NULL OR m.opus IS NOT NULL) THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN s.delivered_by IS NOT NULL THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN s.listened_at IS NOT NULL THEN 1 ELSE 0 END),0),
             coalesce(sum(CASE WHEN s.delivered_by IS NULL AND m.expires<=? THEN 1 ELSE 0 END),0)
@@ -440,7 +447,7 @@ internal class DeliveryStore(
         val devices=db.prepareStatement("""SELECT m.tenant,c.device,count(DISTINCT m.id),min(m.created)
             FROM candidates c JOIN slots s ON s.message=c.message AND s.slot=c.slot
             JOIN messages m ON m.id=s.message
-            WHERE s.delivered_by IS NULL AND m.expires>? AND m.pcm IS NOT NULL
+            WHERE s.delivered_by IS NULL AND m.expires>? AND (m.pcm IS NOT NULL OR m.opus IS NOT NULL)
             GROUP BY m.tenant,c.device ORDER BY min(m.created),m.tenant,c.device LIMIT 500""").use { q ->
             q.setLong(1,now)
             q.executeQuery().use { r -> buildList { while(r.next()) add(PendingDeviceOverview(r.getString(1),r.getString(2),r.getLong(3),r.getLong(4))) } }
@@ -467,7 +474,7 @@ internal class DeliveryStore(
     }
 
     /** Independent archive import journal, committed with the original delivery payload. */
-    @Synchronized fun nextArchive(kind:DestinationKind,now:Long):ArchiveWork? = db.prepareStatement("SELECT archive_metadata,pcm FROM messages WHERE kind=? AND archive_metadata IS NOT NULL AND pcm IS NOT NULL AND expires>? AND archive_retry_at<=? ORDER BY accepted,id LIMIT 1").use { q ->
+    @Synchronized fun nextArchive(kind:DestinationKind,now:Long):ArchiveWork? = db.prepareStatement("SELECT archive_metadata,coalesce(pcm,opus) FROM messages WHERE kind=? AND archive_metadata IS NOT NULL AND (pcm IS NOT NULL OR opus IS NOT NULL) AND expires>? AND archive_retry_at<=? ORDER BY accepted,id LIMIT 1").use { q ->
         q.setString(1,kind.name);q.setLong(2,now);q.setLong(3,now);q.executeQuery().use { r -> if(r.next()) ArchiveWork(kotlinx.serialization.json.Json.decodeFromString(com.github.devapro.pttdroid.server.archive.ArchiveRecord.serializer(),r.getString(1)),r.getBytes(2)) else null }
     }
     @Synchronized fun archiveRetry(id:String,at:Long) { db.prepareStatement("UPDATE messages SET archive_retry_at=? WHERE id=?").use { q->q.setLong(1,at);q.setString(2,id);q.executeUpdate() } }
@@ -476,7 +483,7 @@ internal class DeliveryStore(
     /** Retain metadata and deduplication tombstones; expired audio no longer occupies logical quota. */
     @Synchronized fun expireAudio(now: Long): Int {
         db.prepareStatement("DELETE FROM direct_starts WHERE expires<=?").use { q -> q.setLong(1,now);q.executeUpdate() }
-        return db.prepareStatement("UPDATE messages SET pcm=NULL WHERE expires<=? AND pcm IS NOT NULL").use { q ->
+        return db.prepareStatement("UPDATE messages SET pcm=NULL,opus=NULL WHERE expires<=? AND (pcm IS NOT NULL OR opus IS NOT NULL)").use { q ->
             q.setLong(1,now); q.executeUpdate()
         }
     }
