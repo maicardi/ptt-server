@@ -12,6 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & test
@@ -56,10 +59,37 @@ jobs:
     name: Docker image
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - name: Build the image
-        run: docker build -t ptt-server:${{ github.sha }} .
+        run: |
+          docker build --label org.opencontainers.image.source=https://github.com/maicardi/ptt-server \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            -t ptt-server:${{ github.sha }} .
 
       - name: Verify healthcheck readable and executable by runtime user
         run: docker run --rm --entrypoint /bin/sh ptt-server:${{ github.sha }} -c 'test -r /app/healthcheck.sh && test -x /app/healthcheck.sh && sh -n /app/healthcheck.sh'
+
+      # Never promote a development build to the production channel.
+      - name: Authenticate to GHCR
+        if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish tested image by commit and stable tag
+        if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          image=ghcr.io/maicardi/ptt-server
+          docker tag "ptt-server:$GITHUB_SHA" "$image:sha-$GITHUB_SHA"
+          docker push "$image:sha-$GITHUB_SHA"
+          docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
+          docker push "$image:latest"
+
+      - name: Log out of GHCR
+        if: always() && github.ref == 'refs/heads/feature/multitenant'
+        run: docker logout ghcr.io
