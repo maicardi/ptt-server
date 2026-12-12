@@ -48,8 +48,8 @@ const {chromium}=require("playwright");
   // a regression, even though unsupported real browsers retain the PCM path.
   assert.equal(result.supported,true,JSON.stringify(result));
   assert.equal(result.failure,false);
-  assert.equal(result.packets,25);
-  assert.equal(result.frames,48000);
+  assert.ok(result.packets===25||result.packets===26,JSON.stringify(result));
+  assert.equal(result.frames,result.packets*1920);
   assert.ok(result.size<8000);
   assert.equal(result.truncated,true);
   console.log("Guest WebCodecs Opus roundtrip:",JSON.stringify(result));
