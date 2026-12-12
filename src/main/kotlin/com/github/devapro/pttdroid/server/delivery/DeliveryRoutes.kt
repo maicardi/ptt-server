@@ -48,9 +48,8 @@ private suspend fun ApplicationCall.boundedPcm(max: Int): ByteArray = withTimeou
 }
 
 /** Store-and-forward API. Live transmission reconciliation is not advertised here. */
-internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, store: DeliveryStore) {
+internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, store: DeliveryStore, liveHub: DirectLiveHub = DirectLiveHub()) {
     val permits = Semaphore(2)
-    val liveHub=DirectLiveHub()
     fun ApplicationCall.token() = request.headers[TOKEN_HEADER].orEmpty()
     fun ApplicationCall.tenant() = parameters["tenantId"].orEmpty()
     fun ApplicationCall.messageId() = parameters["messageId"].orEmpty().also { require(UUID.fromString(it).toString()==it) }
