@@ -26,13 +26,13 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
         catch (_: TenantDenied) { respond(HttpStatusCode.Forbidden) }
         catch (_: IllegalArgumentException) { respond(HttpStatusCode.BadRequest) }
     }
-    fun eligible(g: GuestInvite, devices: List<RadioDevice>): List<PendingDelivery> =
-        store.pending(g.tenantId, g.id, System.currentTimeMillis())
+    fun eligible(g: GuestInvite, devices: List<RadioDevice>,opus:Boolean=false): List<PendingDelivery> =
+        store.pending(g.tenantId, g.id, System.currentTimeMillis(),opus=opus)
             .filter { it.kind == "DIRECT" && it.slot == "DESKTOP" && it.senderId in devices.map { d -> d.id } }
     route("/guest/api/direct") {
         get("/pending") { call.checked {
             call.respond(withContext(Dispatchers.IO) {
-                authority.guestDeliveryAuthorized(call.credential()) { g, devices -> eligible(g, devices) }
+                authority.guestDeliveryAuthorized(call.credential()) { g, devices -> eligible(g, devices,call.request.headers[DELIVERY_OPUS_HEADER]=="1") }
             })
         } }
         get("/messages/{messageId}/audio") { call.checked {
@@ -40,7 +40,7 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
             val pcm = withContext(Dispatchers.IO) {
                 authority.guestDeliveryAuthorized(call.credential()) { g, devices ->
                     if (eligible(g, devices).none { it.id == id }) throw TenantDenied()
-                    store.payload(g.tenantId, g.id, id, "DESKTOP", System.currentTimeMillis())
+                    store.payload(g.tenantId, g.id, id, "DESKTOP", System.currentTimeMillis(),opus=call.request.headers[DELIVERY_OPUS_HEADER]=="1")
                 }
             }
             if (pcm == null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(pcm, ContentType.Application.OctetStream)
@@ -72,11 +72,12 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
         if (hello == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
         val scope = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> g } }
         catch (_: TenantDenied) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
-        val peer = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> hub.attach(g.tenantId, g.id) } }
+        val peer = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> hub.attach(g.tenantId, g.id,hello.opus) } }
         catch (_: TenantDenied) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
         var active: DeliveryMessage? = null
         var pcm = ByteArrayOutputStream()
         var sequence = 0
+        var codec = PCM_CODEC
         try {
             withTimeoutOrNull((scope.expiresAt - System.currentTimeMillis()).coerceAtLeast(1L)) {
                 coroutineScope {
@@ -94,13 +95,13 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                         }
                     }
                     try {
-                        peer.queue.trySend(DirectLivePacket("ready"))
+                        peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC))
                         for (frame in incoming) {
                             if (frame !is Frame.Text || frame.data.size > 4096) break
                             val packet = guestJson.decodeFromString(DirectLivePacket.serializer(), frame.readText())
                             when (packet.type) {
                                 "start" -> {
-                                    require(active == null)
+                                    require(active == null && packet.codec in setOf(PCM_CODEC,OPUS_CODEC) && (packet.codec==PCM_CODEC || hello.opus))
                                     require(UUID.fromString(packet.id).toString() == packet.id)
                                     val count = withContext(Dispatchers.IO) {
                                         authority.guestDeliveryAuthorized(hello.token) { g, devices ->
@@ -110,9 +111,9 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                                             val slots = RecipientPolicy.direct(devices, g.id, dest)
                                             if (slots.isEmpty() || !store.reserveDirect(message, slots, now)) -1
                                             else {
-                                                val n = hub.start(peer, message, slots)
+                                                val n = hub.start(peer, message, slots,packet.codec)
                                                 if (n >= 0) {
-                                                    active = message; pcm = ByteArrayOutputStream(); sequence = 0
+                                                    active = message; pcm = ByteArrayOutputStream(); sequence = 0;codec=packet.codec
                                                     if (n > 0) store.preferDirectPreview(message, hub.preferred(peer, slots), now)
                                                 }
                                                 n
@@ -125,13 +126,14 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                                     val message = active ?: break
                                     require(packet.id == message.id && packet.sequence == sequence && packet.pcm.length <= 1720)
                                     val bytes = Base64.getDecoder().decode(packet.pcm)
-                                    require(bytes.size == 1280)
+                                    require(packet.codec==codec)
+                                    val payload=if(codec==OPUS_CODEC) DeliveryAudio.framed(bytes) else bytes.also { require(it.size==1280) }
                                     val ok = authority.guestDeliveryAuthorized(hello.token) { _, devices ->
-                                        hub.frame(peer, DirectLivePacket("frame", message.id, pcm = packet.pcm, sequence = sequence),
+                                        hub.frame(peer, DirectLivePacket("frame", message.id, pcm = packet.pcm, sequence = sequence,codec=codec),
                                             devices.map { it.id }.toSet(), store.limits(config).deliveryMaxSeconds * 25)
                                     }
                                     if (!ok) break
-                                    pcm.write(bytes); sequence++
+                                    pcm.write(payload); sequence++
                                 }
                                 "end" -> {
                                     val message = active ?: continue
@@ -142,7 +144,7 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                                             hub.end(peer)
                                             val slots = RecipientPolicy.direct(devices, g.id, g.destination)
                                             if (pcm.size() == 0 || slots.isEmpty()) false
-                                            else store.accept(message, pcm.toByteArray(), slots, now, authority.deliveryArchiveLocked(message)) in
+                                            else store.accept(message, pcm.toByteArray(), slots, now, authority.deliveryArchiveLocked(message),codec) in
                                                 setOf(AcceptResult.ACCEPTED, AcceptResult.ALREADY_ACCEPTED)
                                         }
                                     }
