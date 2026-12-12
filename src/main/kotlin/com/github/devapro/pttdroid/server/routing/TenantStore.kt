@@ -455,7 +455,14 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val a = actor(token)
         if (a == "super") throw TenantDenied()
         membership(a, id)
-        val devices = data.devices.filter { d -> d.memberships.any { it.tenantId == id } }.map { d ->
+        val devices = radioDevicesLocked(id) + data.guests.filter { g ->
+            g.tenantId == id && a in g.targetDeviceIds && directGuestValid(g)
+        }.map { RadioDevice(it.id, it.name, DeviceClass.DESKTOP, clock(), false) }
+        block(a, devices)
+    }
+
+    private fun radioDevicesLocked(id: String): List<RadioDevice> =
+        data.devices.filter { d -> d.memberships.any { it.tenantId == id } }.map { d ->
             val kind = when (d.description?.platform) {
                 "Android", "iOS" -> DeviceClass.MOBILE
                 "Linux", "Windows", "macOS", "Desktop" -> DeviceClass.DESKTOP
@@ -463,9 +470,6 @@ internal class TenantStore(private val config: ServerConfig, private val archive
             }
             RadioDevice(d.id, d.name, kind, clock(), live.values.any { it.device == d.id && it.tenant == id })
         }
-        block(a, devices)
-    }
-
     /** Called only inside deliveryAuthorized, which already owns the tenant mutex. */
     internal suspend fun deliveryEpochLocked(id: String, channel: Int): Long? = space(id).directory.deliveryEpoch(channel)
     internal fun deliveryArchiveLocked(message:com.github.devapro.pttdroid.server.delivery.DeliveryMessage):com.github.devapro.pttdroid.server.archive.ArchiveRecord? {
@@ -488,7 +492,10 @@ internal class TenantStore(private val config: ServerConfig, private val archive
                 require(space(id).directory.catalog().channels.any { it.id == channel && it.enabled })
             }
             GuestDestination.DIRECT -> {
+                require(delivery != null)
                 require(target.length in 1..32 && target.none { it.isISOControl() })
+                require(data.devices.none { it.name.trim().equals(name.trim(), ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } })
+                require(data.guests.none { it.tenantId == id && it.active(clock()) && it.name.equals(name.trim(), ignoreCase = true) })
                 require(data.devices.any { it.name.equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } })
             }
         }
@@ -496,7 +503,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val active = data.guests.filter { it.active(now) }
         if (active.count { it.tenantId == id } >= 100) throw TenantConflict()
         val raw = secret()
-        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw))
+        val targets = if (kind == GuestDestination.DIRECT) data.devices.filter { it.name.trim().equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } }.map { it.id }.toSet() else emptySet()
+        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw), targets)
         mutate(data.copy(guests = active + guest), a, id, "guest_create")
         IssuedGuestInvite(guest.info(), raw)
     }
@@ -542,8 +550,20 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val protected = if (g.kind == GuestDestination.CHANNEL) {
             val channel = space(g.tenantId).directory.catalog().channels.firstOrNull { it.id.toString() == g.destination && it.enabled } ?: throw TenantDenied()
             channel.requiresPin
-        } else false
+        } else { if (!directGuestValid(g)) throw TenantDenied(); false }
         g.info() to protected
+    }
+
+    private fun directGuestValid(g: GuestInvite): Boolean =
+        g.kind == GuestDestination.DIRECT && g.active(clock()) &&
+        data.devices.none { it.name.trim().equals(g.name, ignoreCase = true) && it.memberships.any { m -> m.tenantId == g.tenantId } } &&
+        data.devices.any { it.id in g.targetDeviceIds && it.memberships.any { m -> m.tenantId == g.tenantId } && it.name.trim().equals(g.destination, ignoreCase = true) }
+
+    internal suspend fun <T> guestDeliveryAuthorized(raw: String, block: suspend (GuestInvite, List<RadioDevice>) -> T): T = lock.withLock {
+        val g = guestLocked(raw)
+        if (!directGuestValid(g)) throw TenantDenied()
+        val devices = radioDevicesLocked(g.tenantId).filter { it.id in g.targetDeviceIds && it.nickname.trim().equals(g.destination, ignoreCase = true) }
+        block(g, devices)
     }
 
     suspend fun guestInfo(raw: String): GuestInviteInfo = lock.withLock { guestLocked(raw).info() }
