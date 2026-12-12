@@ -17,6 +17,42 @@ class TenantStoreTest {
         multiTenantEnabled = true, tenantDataDir = root.toString(), superAdminToken = superToken,
         adminPassword = pin,
     )
+    @Test fun activeChannelLifecycleAndTenantIsolation() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("tenant-active-channels")
+        try {
+            val cfg = config(root)
+            val s = TenantStore(cfg)
+            val admin = s.elevate(superToken, pin).token
+            val t = s.create(superToken, admin, "New tenant")
+            val original = s.catalog(superToken, t.id)
+            assertEquals(20, original.channels.size)
+            assertEquals(listOf(ChannelInfo(1, "Canale 1")), original.channels.filter { it.enabled })
+            val d = s.activate(s.issue(superToken, admin, t.id, TenantRole.MEMBER, false).code, "Radio", "", null)
+            assertEquals("channel_disabled", s.admit(d.token,t.id,2,null,PttSession("disabled","Radio",8)) {})
+            val protected = s.updateChannels(superToken, admin, t.id, ChannelUpdate(original.revision, listOf(ChannelEdit(1,"Private",true,"1234"))))!!
+            val guest = s.issueGuest(superToken, admin, t.id, "Guest", GuestDestination.CHANNEL, "1", 1)
+            var radioRevoked = false
+            var guestRevoked = false
+            var channel: PttChannel? = null
+            assertNull(s.admit(d.token,t.id,1,"1234",PttSession("radio","Radio",8){radioRevoked=true}) {channel=it})
+            assertNull(s.admitGuest(guest.token,t.id,1,null,PttSession("guest","Guest",8){guestRevoked=true}) {})
+            val deleted = s.updateChannels(superToken, admin, t.id, ChannelUpdate(protected.revision,listOf(ChannelEdit(1,"",false,""))))!!
+            assertTrue(radioRevoked)
+            assertTrue(guestRevoked)
+            assertEquals(0,channel!!.peerCount())
+            assertTrue(deleted.channels.none { it.enabled || it.requiresPin })
+            assertTrue(s.guests(superToken,admin,t.id).isEmpty())
+            assertFailsWith<TenantDenied> { s.guestInfo(guest.token) }
+            assertEquals(listOf(d.deviceId),s.devices(superToken,admin,t.id).map { it.id })
+            assertNull(s.updateChannels(superToken,admin,t.id,ChannelUpdate(original.revision,listOf(ChannelEdit(1,"stale",true,"")))))
+            val restored = s.updateChannels(superToken,admin,t.id,ChannelUpdate(deleted.revision,listOf(ChannelEdit(1,"Canale 1",true,""))))!!
+            assertEquals(listOf(ChannelInfo(1,"Canale 1")),restored.channels.filter { it.enabled })
+            assertNull(s.admit(d.token,t.id,1,null,PttSession("new","Radio",8)) {})
+            assertEquals(restored,TenantStore(cfg).catalog(superToken,t.id))
+            assertEquals(20,s.catalog(superToken,FAMILY_TENANT).channels.count { it.enabled })
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun isolation_roles_invites_and_revocation() = runBlocking<Unit> {
         val root = Files.createTempDirectory("tenants")
         try {
