@@ -66,7 +66,9 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     if(archive==null) application.monitor.subscribe(ApplicationStopped) { authDb.close() }
     archiveRoutes(config, store, archive, delivery,authDb,policy)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
+    val directHub = com.github.devapro.pttdroid.server.delivery.DirectLiveHub()
     guestRoutes(relay, store, delivery != null)
+    if (delivery != null) com.github.devapro.pttdroid.server.delivery.guestDirectRoutes(relay, store, delivery, directHub)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {
         post("/activate") {
@@ -109,7 +111,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
             }
         }
         route("/tenants/{tenantId}") {
-            if (delivery != null) deliveryRoutes(config, store, delivery)
+            if (delivery != null) deliveryRoutes(config, store, delivery, directHub)
             get("/channels") { call.checked { call.respond(store.catalog(call.token(), call.id())) } }
             get("/presence") {
                 call.checked {
