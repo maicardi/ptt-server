@@ -537,6 +537,15 @@ internal class TenantStore(private val config: ServerConfig, private val archive
 
     internal suspend fun guestScope(raw: String): GuestInvite = lock.withLock { guestLocked(raw) }
 
+    internal suspend fun guestStatus(raw: String): Pair<GuestInviteInfo, Boolean> = lock.withLock {
+        val g = guestLocked(raw)
+        val protected = if (g.kind == GuestDestination.CHANNEL) {
+            val channel = space(g.tenantId).directory.catalog().channels.firstOrNull { it.id.toString() == g.destination && it.enabled } ?: throw TenantDenied()
+            channel.requiresPin
+        } else false
+        g.info() to protected
+    }
+
     suspend fun guestInfo(raw: String): GuestInviteInfo = lock.withLock { guestLocked(raw).info() }
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
