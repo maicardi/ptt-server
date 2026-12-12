@@ -23,7 +23,7 @@ COPY docker/healthcheck.sh /app/healthcheck.sh
 # from the image directory, ownership included.
 RUN mkdir -p /app/certs /app/archive \
     && chown -R ptt:ptt /app/certs /app/archive \
-    && chmod +x /app/healthcheck.sh
+    && chmod 0755 /app/healthcheck.sh
 
 USER ptt
 

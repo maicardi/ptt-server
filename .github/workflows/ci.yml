@@ -60,3 +60,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the image
         run: docker build -t ptt-server:${{ github.sha }} .
+
+      - name: Verify healthcheck readable and executable by runtime user
+        run: docker run --rm --entrypoint /bin/sh ptt-server:${{ github.sha }} -c 'test -r /app/healthcheck.sh && test -x /app/healthcheck.sh && sh -n /app/healthcheck.sh'
