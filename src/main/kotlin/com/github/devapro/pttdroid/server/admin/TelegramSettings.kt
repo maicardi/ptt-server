@@ -22,7 +22,7 @@ import java.io.FileOutputStream
 
 @Serializable internal data class TelegramStatus(val enabled:Boolean=false,val configured:Boolean=false,val chatId:String="",val events:Set<String> = emptySet())
 @Serializable internal data class TelegramUpdate(val enabled:Boolean,val token:String?=null,val chatId:String,val events:Set<String>,val clearToken:Boolean=false)
-@Serializable internal data class AdminOverview(val tenants:List<TenantInfo>,val archiveEnabled:Boolean,val deliveryEnabled:Boolean,val telegram:TelegramStatus)
+@Serializable internal data class AdminOverview(val tenants:List<TenantInfo>,val archiveEnabled:Boolean,val deliveryEnabled:Boolean,val telegram:TelegramStatus,val build:ServerBuildInfo = ServerBuild.info)
 @Serializable private data class StoredTelegram(val enabled:Boolean=false,val encryptedToken:String="",val chatId:String="",val events:Set<String> = emptySet())
 
 /** Token encrypted at rest using a key derived from the existing high entropy deployment secret.
