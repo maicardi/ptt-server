@@ -17,7 +17,13 @@ class WebAdminTest {
         try {
             testApplication {
                 application { pttModule(testConfig(accessToken="legacy").copy(multiTenantEnabled=true,tenantDataDir=root.toString(),superAdminToken=token,adminPassword="004211")) }
-                assertEquals(200,client.get("/admin/").status.value)
+                val page=client.get("/admin/")
+                assertEquals(200,page.status.value)
+                assertTrue(page.bodyAsText().contains("href=\"/admin/icon.svg\""))
+                val icon=client.get("/admin/icon.svg")
+                assertEquals(200,icon.status.value)
+                assertEquals("image/svg+xml",icon.headers[HttpHeaders.ContentType])
+                assertTrue(icon.bodyAsText().contains("<svg"))
                 assertEquals(401,client.get("/admin/api/overview").status.value)
                 assertEquals(403,client.post("/archive/api/login").status.value)
                 val login=client.post("/archive/api/login") {
