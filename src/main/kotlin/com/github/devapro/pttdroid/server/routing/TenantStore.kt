@@ -261,7 +261,16 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (data.tenants.size >= MAX_TENANTS) throw TenantConflict()
         require(name.trim().length in 1..64)
         val t = TenantInfo(UUID.randomUUID().toString(), name.trim())
-        mutate(data.copy(tenants = data.tenants + t), a, t.id, "tenant_create")
+        // Write the complete channel directory before publishing the new tenant.
+        // Existing tenant directories, including migrated Family directories, are untouched.
+        val channelPath = root.resolve("${t.id}-channels.json")
+        atomicWrite(channelPath, initialTenantChannels())
+        try {
+            mutate(data.copy(tenants = data.tenants + t), a, t.id, "tenant_create")
+        } catch (e: Exception) {
+            Files.deleteIfExists(channelPath)
+            throw e
+        }
         t
     }
     suspend fun configure(token: String, session: String, id: String, name: String, maxDevices: Int, memberInvites: Boolean, suspended: Boolean): TenantInfo = lock.withLock {
@@ -577,7 +586,22 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
     suspend fun updateChannels(token: String, session: String, id: String, change: ChannelUpdate): ChannelCatalog? = lock.withLock {
         val a = admin(token, session, id)
-        space(id).directory.update(change)?.also { mutate(data, a, id, "channels_update") }
+        val result = space(id).directory.update(change) ?: return@withLock null
+        val disabled = change.channels.filterNot { it.enabled }.map { it.id }.toSet()
+        // The directory has already revoked the channel registry sessions and rotated
+        // the access epoch. Retire the corresponding tenant live subscriptions as well.
+        withContext(NonCancellable) {
+            for (l in live.values.filter { it.tenant == id && it.channel in disabled }) {
+                live.remove(l.session.id)
+                notePresence { it.presenceLeave(l.session.id, clock(), withdrawn = true) }
+            }
+            val guests = data.guests.filterNot { g ->
+                g.tenantId == id && g.kind == GuestDestination.CHANNEL &&
+                    g.destination.toIntOrNull() in disabled
+            }
+            mutate(data.copy(guests = guests), a, id, "channels_update")
+        }
+        result
     }
     suspend fun admit(token: String, id: String, channel: Int, pin: String?, session: PttSession, joined: (PttChannel?) -> Unit): String? = lock.withLock {
         val a = try { actor(token).also { membership(it, id) } } catch (_: TenantDenied) { return@withLock "unauthorized" }
