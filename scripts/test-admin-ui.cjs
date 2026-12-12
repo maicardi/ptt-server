@@ -12,6 +12,7 @@ const {chromium}=require("playwright");
   {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
  ];
  let guests=[],calls=[],failRx=false;
+ let catalog={revision:0,channels:Array.from({length:20},(_,i)=>({id:i+1,name:i===0?"Family":i===2?"Protected":"Old",enabled:i===0||i===2,protected:i===2}))};
  const prefix="/admin/api/tenants/family";
  const root=path.resolve(__dirname,"../src/main/resources");
  const server=http.createServer(async(req,res)=>{
@@ -19,8 +20,19 @@ const {chromium}=require("playwright");
   const json=(data,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(data))};
   const empty=(status=204)=>{res.writeHead(status);res.end()};
   if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
-  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.4",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});
-  if(p===prefix+"/channels")return json({revision:0,channels:[{id:1,name:"Family",enabled:true,protected:false},{id:2,name:"Disabled",enabled:false,protected:false}]});
+  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.5",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});
+  if(p===prefix+"/channels"&&req.method==="GET")return json(catalog);
+  if(p===prefix+"/channels"&&req.method==="PUT"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);
+   if(v.revision!==catalog.revision)return empty(409);
+   calls.push({p,v});
+   for(const edit of v.channels){
+    const row=catalog.channels.find(c=>c.id===edit.id);
+    row.name=edit.name;row.enabled=edit.enabled;if(edit.pin!=null)row.protected=!!edit.pin;
+    if(!row.enabled)guests=guests.filter(g=>g.kind!=="CHANNEL"||g.destination!==String(row.id));
+   }
+   catalog.revision++;return json(catalog)
+  }
   if(p===prefix+"/devices")return json(devices);
   if(p===prefix+"/invites")return json([]);
   if(p===prefix+"/audit")return json([]);
@@ -47,12 +59,37 @@ const {chromium}=require("playwright");
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));
   page.on("dialog",d=>d.accept());
   await page.goto("http://127.0.0.1:"+server.address().port+"/admin/");
-  await page.locator("#serverVersion").filter({hasText:"v2.3.4"}).waitFor();
+  await page.locator("#serverVersion").filter({hasText:"v2.3.5"}).waitFor();
   assert.equal(await page.locator("#serverRevision").textContent(),"a".repeat(40));
   await page.locator('[data-panel="tenants"]').click();
   const rows=page.locator(".device-table tbody tr");
   await rows.nth(2).waitFor();
   assert.equal(await rows.count(),3);
+  const channelRows=page.locator(".channel-table tbody tr");
+  assert.equal(await channelRows.count(),2);
+  assert.equal(await page.locator("#channelCount").textContent(),"2/20 canali attivi");
+  const channelNames=channelRows.locator('td[data-col="channelName"] input');
+  await channelNames.first().fill("Family draft");
+  await page.locator("#addChannel").click();
+  await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.equal(await channelRows.count(),3);
+  assert.equal(await channelNames.nth(1).inputValue(),"Canale 2");
+  assert.equal(await channelNames.first().inputValue(),"Family draft");
+  assert.deepEqual(calls.at(-1).v.channels,[{id:2,name:"Canale 2",enabled:true,pin:""}]);
+  assert.equal(await channelRows.nth(2).locator('[data-tip=deleteChannel]').getAttribute("title"),"Elimina canale");
+  await channelRows.nth(2).locator('[data-tip=deleteChannel]').click();
+  await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.equal(await channelRows.count(),2);
+  assert.deepEqual(calls.at(-1).v.channels,[{id:3,name:"",enabled:false,pin:""}]);
+  assert.ok(!catalog.channels[2].protected);
+  assert.equal(await channelNames.first().inputValue(),"Family draft");
+  await page.locator("#addChannel").click();
+  await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.equal(await channelNames.nth(2).inputValue(),"Canale 3");
+  assert.deepEqual(await page.locator("#guestTarget option").evaluateAll(nodes=>nodes.map(n=>n.value)),["1","2","3"]);
+  await page.locator("#saveChannels").click();
+  await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.equal(catalog.channels[0].name,"Family draft");
   assert.equal(await page.locator(".device-table thead th").count(),5);
   for(const col of ["role","mayInvite","multirx","actions"]){
    const left=await rows.locator('td[data-col="'+col+'"]').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().left));
@@ -86,6 +123,7 @@ const {chromium}=require("playwright");
   assert.deepEqual(calls.find(c=>c.p===prefix+"/guests").v,{name:"Visitor",kind:"DIRECT",destination:"Marco",hours:24});
   await page.locator("#lang").selectOption("en");
   assert.equal(await save.getAttribute("title"),"Save changes");
+  assert.equal(await channelRows.first().locator("[data-tip=deleteChannel]").getAttribute("title"),"Delete channel");
   assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("aria-label"),"Revoke access");
   await page.locator(".guest-table [data-tip=revokeGuest]").click();
   await page.locator("#guestRows").filter({hasText:"No items"}).waitFor();
