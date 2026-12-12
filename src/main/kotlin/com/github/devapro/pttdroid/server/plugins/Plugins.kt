@@ -71,8 +71,9 @@ fun Application.pttModule(
         }
     }
 
+    val policy=com.github.devapro.pttdroid.server.RuntimePolicy(config,if(config.multiTenantEnabled) Path.of(config.tenantDataDir).resolve("delivery-archive-policy.json") else null)
     val archive = if (config.multiTenantEnabled && config.archiveEnabled && config.archiveUsersInformed) {
-        try { ArchiveService(config) } catch (e: Exception) { log.error("Archive initialization failed; radio remains available", e); null }
+        try { ArchiveService(config,policy) } catch (e: Exception) { log.error("Archive initialization failed; radio remains available", e); null }
     } else null
     if (config.archiveEnabled && archive == null) log.warn("Archive not active: verify explicit user-information confirmation and persistent storage")
     if (archive != null) {
@@ -83,7 +84,7 @@ fun Application.pttModule(
         val root = Path.of(config.tenantDataDir).toAbsolutePath()
         Files.createDirectories(root)
         DeliveryStore(root.resolve("delivery.db"), config.deliveryMaxBytes,
-            config.deliveryRetentionDays * 86400000L, config.deliveryMaxSeconds * 1000L)
+            config.deliveryRetentionDays * 86400000L, config.deliveryMaxSeconds * 1000L,policy)
     } else null
     if (delivery != null) {
         val cleanup = launch(Dispatchers.IO) {
@@ -91,7 +92,8 @@ fun Application.pttModule(
                 try {
                     val now=System.currentTimeMillis()
                     delivery.expireAudio(now)
-                    delivery.prunePresence(now-(config.deliveryRetentionDays+1L)*86400000L)
+                    // Retain admission evidence for all configured delivery lifetimes.
+                    delivery.prunePresence(now-31L*86400000L)
                 }
                 catch (e: Exception) { log.error("Delivery expiry failed", e) }
                 delay(60_000)

@@ -143,7 +143,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                     "frame" -> {
                         require(p.pcm.length<=1720 && Base64.getDecoder().decode(p.pcm).size==1280)
                         val ok=authority.deliveryAuthorized(token,tenant){_,devices->
-                            hub.frame(peer,DirectLivePacket("frame",p.id,pcm=p.pcm,sequence=p.sequence),devices.map{it.id}.toSet(),config.deliveryMaxSeconds*25)
+                            hub.frame(peer,DirectLivePacket("frame",p.id,pcm=p.pcm,sequence=p.sequence),devices.map{it.id}.toSet(),store.limits(config).deliveryMaxSeconds*25)
                         }
                         if(!ok) break
                     }

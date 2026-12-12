@@ -110,6 +110,7 @@ private fun csvCell(value: Any?): String {
     return "\""+guarded.replace("\"","\"\"")+"\""
 }
 
+@Serializable private data class PolicyDashboard(val values:com.github.devapro.pttdroid.server.RuntimePolicyValues,val directArchiveEnabled:Boolean,val deliveryEnabled:Boolean)
 @Serializable private data class DeliveryDashboard(val enabled:Boolean,val summary:com.github.devapro.pttdroid.server.delivery.DeliveryOverview?=null,val maxBytes:Long=0,val retentionDays:Int=0,val maxSeconds:Int=0,val graceMinutes:Int=0)
 
 internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, service: ArchiveService, delivery:com.github.devapro.pttdroid.server.delivery.DeliveryStore?=null) {
@@ -181,11 +182,22 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             call.principal() ?: return@get
             call.respond(withContext(Dispatchers.IO) { service.stats(call.request.queryParameters["kind"]?.takeIf { it in setOf("GROUP","DIRECT") }) })
         }
+        get("/policy") {
+            call.principal() ?: return@get
+            call.respond(PolicyDashboard(service.policy.current,service.directEnabled,delivery!=null))
+        }
+        put("/policy") {
+            val b=call.writePrincipal() ?: return@put
+            val value=try { call.body<com.github.devapro.pttdroid.server.RuntimePolicyValues>().also { it.validate() } } catch(_:Exception) { call.respond(HttpStatusCode.BadRequest);return@put }
+            withContext(Dispatchers.IO) { service.policy.update(value);service.db.audit(b.id,"policy_update") }
+            call.respond(PolicyDashboard(service.policy.current,service.directEnabled,delivery!=null))
+        }
         get("/delivery/stats") {
             call.principal() ?: return@get
             val summary=withContext(Dispatchers.IO) { delivery?.overview(System.currentTimeMillis()) }
-            call.respond(DeliveryDashboard(summary!=null,summary,config.deliveryMaxBytes,config.deliveryRetentionDays,
-                config.deliveryMaxSeconds,config.deliveryGroupGraceMinutes))
+            val limits=service.policy.current
+            call.respond(DeliveryDashboard(summary!=null,summary,limits.deliveryMaxBytes,limits.deliveryRetentionDays,
+                limits.deliveryMaxSeconds,limits.deliveryGroupGraceMinutes))
         }
         get("/audit") {
             call.principal() ?: return@get

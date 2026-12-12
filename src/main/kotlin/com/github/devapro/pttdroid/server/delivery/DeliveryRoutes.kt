@@ -59,7 +59,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
         directLiveSocket(config,authority,store,liveHub)
         get("/capabilities") { call.deliveryChecked {
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
-            call.respond(DeliveryCapabilities(maxSeconds=config.deliveryMaxSeconds, retentionDays=config.deliveryRetentionDays))
+            call.respond(DeliveryCapabilities(maxSeconds=store.limits(config).deliveryMaxSeconds, retentionDays=store.limits(config).deliveryRetentionDays))
         } }
         post("/presence/{sessionId}/withdraw") { call.deliveryChecked {
             val session=call.parameters["sessionId"].orEmpty()
@@ -69,7 +69,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
                     store.withdrawSession(call.tenant(),actor,session,requested,System.currentTimeMillis(),
-                        config.deliveryGroupGraceMinutes*60000L)
+                        store.limits(config).deliveryGroupGraceMinutes*60000L)
                 }
             }
             // Idempotent, including historical sessions already pruned. Never disclose
@@ -105,14 +105,14 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             if (!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
-                val pcm=call.boundedPcm(config.deliveryMaxSeconds*32000)
+                val pcm=call.boundedPcm(store.limits(config).deliveryMaxSeconds*32000)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
                 require(hash==expected)
                 val result=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                         val now=System.currentTimeMillis()
                         if(store.status(call.tenant(),actor,id)==null)
-                            require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
+                            require(created in (now-store.limits(config).deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created,devices.first { it.id==actor }.nickname)
                         val slots=RecipientPolicy.direct(devices,actor,dest)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
@@ -140,13 +140,13 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
             if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
-                val pcm=call.boundedPcm(config.deliveryMaxSeconds*32000)
+                val pcm=call.boundedPcm(store.limits(config).deliveryMaxSeconds*32000)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
                 require(hash==expected)
                 val result=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                         val now=System.currentTimeMillis()
-                        require(created in (now-config.deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
+                        require(created in (now-store.limits(config).deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
                         val epoch=authority.deliveryEpochLocked(call.tenant(),channel) ?: throw TenantDenied()
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.GROUP,channel.toString(),created,
                             devices.first { it.id==actor }.nickname,epoch)
@@ -155,9 +155,9 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                             if(!store.senderTunedAt(call.tenant(),channel,actor,created,epoch)) throw TenantDenied()
                             val at=minOf(created,now)
                             val authorized=devices.map { it.id }.toSet()
-                            val present=store.groupPresenceAt(call.tenant(),channel,at,config.deliveryGroupGraceMinutes*60000L,epoch)
+                            val present=store.groupPresenceAt(call.tenant(),channel,at,store.limits(config).deliveryGroupGraceMinutes*60000L,epoch)
                                 .filter { it.id in authorized }
-                            val slots=RecipientPolicy.group(present,actor,message.senderName.orEmpty(),at,config.deliveryGroupGraceMinutes*60000L)
+                            val slots=RecipientPolicy.group(present,actor,message.senderName.orEmpty(),at,store.limits(config).deliveryGroupGraceMinutes*60000L)
                             store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message))
                         }
                     }

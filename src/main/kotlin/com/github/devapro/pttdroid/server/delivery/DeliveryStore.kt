@@ -30,11 +30,19 @@ internal enum class AcceptResult { ACCEPTED, ALREADY_ACCEPTED, CONFLICT, QUOTA_E
  */
 internal class DeliveryStore(
     path: Path,
-    private val maxBytes: Long,
-    private val retentionMs: Long = 7L * 24 * 60 * 60 * 1000,
-    private val maxDurationMs: Long = 5L * 60 * 1000,
+    maxBytes: Long,
+    retentionMs: Long = 7L * 24 * 60 * 60 * 1000,
+    maxDurationMs: Long = 5L * 60 * 1000,
+    private val policy:com.github.devapro.pttdroid.server.RuntimePolicy?=null,
 ) : AutoCloseable {
     init { require(maxBytes > 0 && retentionMs > 0 && maxDurationMs in 1000..3600000) }
+    private val initialMaxBytes=maxBytes
+    private val initialRetentionMs=retentionMs
+    private val initialDurationMs=maxDurationMs
+    private val maxBytes get()=policy?.current?.deliveryMaxBytes ?: initialMaxBytes
+    private val retentionMs get()=policy?.current?.deliveryRetentionDays?.times(86400000L) ?: initialRetentionMs
+    private val maxDurationMs get()=policy?.current?.deliveryMaxSeconds?.times(1000L) ?: initialDurationMs
+    fun limits(config:com.github.devapro.pttdroid.server.ServerConfig)=policy?.current ?: com.github.devapro.pttdroid.server.RuntimePolicyValues.from(config)
     private val db = DriverManager.getConnection("jdbc:sqlite:" + path.toAbsolutePath())
     init {
         db.createStatement().use { s ->

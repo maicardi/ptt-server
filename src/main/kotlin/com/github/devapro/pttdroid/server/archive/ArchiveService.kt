@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import org.slf4j.LoggerFactory
 
-internal class ArchiveService(private val config: ServerConfig) : AutoCloseable {
+internal class ArchiveService(private val config: ServerConfig,val policy:com.github.devapro.pttdroid.server.RuntimePolicy=com.github.devapro.pttdroid.server.RuntimePolicy(config)) : AutoCloseable {
     private val log = LoggerFactory.getLogger("Archive")
     private val root = Path.of(config.archiveDataDir).toAbsolutePath().normalize()
     private val audio = root.resolve("audio")
@@ -58,13 +58,13 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
     private fun reserve(n: Long): Boolean {
         while(true) {
             val old = used.get()
-            if(n > config.archiveMaxBytes - old) return false
+            if(n > policy.current.archiveMaxBytes - old) return false
             if(used.compareAndSet(old,old+n)) return true
         }
     }
     fun begin(tenant: String, tenantName: String, channel: Int, channelName: String, sender: PttSession, codec: String, peers: List<PttSession>): ArchiveCapture? {
         if (!accepting.get()) return null
-        if (used.get() >= config.archiveMaxBytes) { failures.incrementAndGet(); return null }
+        if (used.get() >= policy.current.archiveMaxBytes) { failures.incrementAndGet(); return null }
         if (active.incrementAndGet() > 96) { active.decrementAndGet(); failures.incrementAndGet(); return null }
         val now = sender.archiveStartedAt ?: System.currentTimeMillis()
         val r = ArchiveRecord(sender.archiveDeliveryId ?: UUID.randomUUID().toString(),now,tenantId=tenant,tenantName=tenantName,channelId=channel,
@@ -165,7 +165,7 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
         if(old?.reason=="canonical_delivery" && Files.isRegularFile(path(old))) return true
         if(old!=null && (old.tenantId!=record.tenantId || old.deviceId!=record.deviceId || old.kind!=record.kind || old.codec!="pcm16le")) return false
         val counter=if(record.kind=="DIRECT") directUsed else used
-        val limit=if(record.kind=="DIRECT") config.archiveDirectMaxBytes else config.archiveMaxBytes
+        val limit=if(record.kind=="DIRECT") policy.current.archiveDirectMaxBytes else policy.current.archiveMaxBytes
         val oldBytes=if(Files.isRegularFile(path(record))) Files.size(path(record)) else 0L
         val bytes=pcm.size.toLong()+44
         val extra=(bytes-oldBytes).coerceAtLeast(0)
@@ -194,13 +194,13 @@ internal class ArchiveService(private val config: ServerConfig) : AutoCloseable 
         }
     }
     fun expire(now:Long) {
-        for((kind,days) in listOf("GROUP" to config.archiveGroupRetentionDays,"DIRECT" to config.archiveDirectRetentionDays)) {
+        for((kind,days) in listOf("GROUP" to policy.current.archiveGroupRetentionDays,"DIRECT" to policy.current.archiveDirectRetentionDays)) {
             if(days>0) db.expired(kind,now-days*86400000L).forEach { delete(it) }
         }
     }
     fun stats(kind:String?=null): ArchiveStats {
         val (count,duration,bytes)=db.totals(kind)
-        val max=when(kind) { "GROUP"->config.archiveMaxBytes;"DIRECT"->config.archiveDirectMaxBytes;else->config.archiveMaxBytes+config.archiveDirectMaxBytes }
+        val max=when(kind) { "GROUP"->policy.current.archiveMaxBytes;"DIRECT"->policy.current.archiveDirectMaxBytes;else->policy.current.archiveMaxBytes+policy.current.archiveDirectMaxBytes }
         return ArchiveStats(count,duration,bytes,if(kind=="DIRECT") 0 else active.get(),failures.get(),max,Files.getFileStore(root).usableSpace)
     }
     @Synchronized fun delete(id: String): Boolean {
