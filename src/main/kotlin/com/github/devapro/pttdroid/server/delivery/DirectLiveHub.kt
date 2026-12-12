@@ -18,15 +18,15 @@ import java.util.Base64
 @Serializable internal data class DirectLivePacket(
     val type:String,val id:String="",val recipient:String="",val createdAt:Long=0,
     val senderId:String="",val senderName:String="",val slot:String="",val pcm:String="",
-    val sequence:Int=0,val recipients:Int=0,
+    val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,
 )
 internal class DirectLiveHub {
-    internal class Peer(val tenant:String,val device:String) {
+    internal class Peer(val tenant:String,val device:String,val opus:Boolean) {
         val queue=Channel<DirectLivePacket>(64)
         var receiving:String?=null
         var sending:Burst?=null
     }
-    internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0)
+    internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0,val codec:String=PCM_CODEC,val decoder:DeliveryAudio.Decoder?=null)
     private val peers=mutableMapOf<Pair<String,String>,Peer>()
     private val recentlySeen=mutableMapOf<Pair<String,String>,Long>()
     internal data class DndReport(val active:Boolean,val since:Long?,val updated:Long)
@@ -47,8 +47,8 @@ internal class DirectLiveHub {
         return peers.keys.filter { it.first==tenant }.map { it.second }.toSet() to
             recentlySeen.filterKeys { it.first==tenant }.mapKeys { it.key.second }
     }
-    @Synchronized fun attach(tenant:String,device:String):Peer {
-        val p=Peer(tenant,device)
+    @Synchronized fun attach(tenant:String,device:String,opus:Boolean=false):Peer {
+        val p=Peer(tenant,device,opus)
         peers[tenant to device]?.let(::detach)
         peers[tenant to device]=p
         return p
@@ -64,19 +64,20 @@ internal class DirectLiveHub {
         }
         p.queue.cancel()
     }
-    @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>):Int {
+    @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>,codec:String=PCM_CODEC):Int {
+        if(codec !in setOf(PCM_CODEC,OPUS_CODEC) || (codec==OPUS_CODEC && !p.opus)) return -1
         if(peers[p.tenant to p.device]!==p || p.sending!=null || p.receiving!=null) return -1
         val targets=mutableListOf<Peer>()
         for(slot in slots) {
             val receiver=slot.candidates.sorted().asSequence().mapNotNull{peers[p.tenant to it]}
                 .firstOrNull{it!==p && it.receiving==null && it.sending==null} ?: continue
             if(receiver.queue.trySend(DirectLivePacket("begin",message.id,message.destination,message.createdAt,
-                message.senderId,message.senderName.orEmpty(),slot.key)).isSuccess) {
+                message.senderId,message.senderName.orEmpty(),slot.key,codec=if(receiver.opus) codec else PCM_CODEC)).isSuccess) {
                 receiver.receiving=message.id
                 targets.add(receiver)
             }
         }
-        p.sending=Burst(message.id,targets)
+        p.sending=Burst(message.id,targets,codec=codec,decoder=if(codec==OPUS_CODEC) DeliveryAudio.Decoder() else null)
         return targets.size
     }
     @Synchronized fun preferred(p:Peer,slots:List<DeliverySlot>):Map<String,String> {
@@ -86,13 +87,20 @@ internal class DirectLiveHub {
     @Synchronized fun frame(p:Peer,packet:DirectLivePacket,authorized:Set<String>,maxFrames:Int):Boolean {
         val burst=p.sending ?: return false
         if(packet.id!=burst.id || packet.sequence!=burst.frames || burst.frames>=maxFrames) {end(p);return false}
+        require(packet.codec==burst.codec && packet.pcm.length<=1720)
+        val audio=Base64.getDecoder().decode(packet.pcm)
+        val legacy=if(burst.codec==OPUS_CODEC) {
+            // Validate and advance decoder for the entire burst; old receivers get identical
+            // PCM to the canonical legacy view produced during durable acceptance.
+            packet.copy(pcm=Base64.getEncoder().encodeToString(requireNotNull(burst.decoder).decode(audio)),codec=PCM_CODEC)
+        } else { require(audio.size==DeliveryAudio.PCM_FRAME_BYTES); packet }
         burst.frames++
         val previousCount=burst.targets.size
         val it=burst.targets.iterator()
         while(it.hasNext()) {
             val target=it.next()
             if(target.device !in authorized || peers[target.tenant to target.device]!==target ||
-                !target.queue.trySend(packet).isSuccess) {
+                !target.queue.trySend(if(target.opus) packet else legacy).isSuccess) {
                 target.receiving=null
                 // Close congested or revoked previews; never lose a frame silently and
                 // subsequently label the preview as complete.
@@ -122,7 +130,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
     webSocket("/live") {
         val tenant=call.parameters["tenantId"].orEmpty()
         val token=call.request.headers[TOKEN_HEADER].orEmpty()
-        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor)} }
+        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,call.request.headers[DELIVERY_OPUS_HEADER]=="1")} }
         catch(_:TenantDenied){close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied"));return@webSocket}
         val writer=launch {
             try {
@@ -130,7 +138,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
             } finally { this@webSocket.coroutineContext[Job]?.cancel() }
         }
         try {
-            peer.queue.trySend(DirectLivePacket("ready"))
+            peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC))
             for(frame in incoming) {
                 if(frame !is Frame.Text || frame.data.size>4096) break
                 val p=json.decodeFromString(DirectLivePacket.serializer(),frame.readText())
@@ -145,7 +153,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                                 val message=DeliveryMessage(p.id,tenant,actor,DestinationKind.DIRECT,dest,p.createdAt,devices.first{it.id==actor}.nickname)
                                 if(slots.isEmpty() || !store.reserveDirect(message,slots,System.currentTimeMillis())) -1
                                 else {
-                                    val count=hub.start(peer,message,slots)
+                                    val count=hub.start(peer,message,slots,p.codec)
                                     if(count>0) store.preferDirectPreview(message,hub.preferred(peer,slots),System.currentTimeMillis())
                                     count
                                 }
@@ -154,9 +162,9 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                         if(!peer.queue.trySend(DirectLivePacket("started",p.id,recipients=n)).isSuccess) break
                     }
                     "frame" -> {
-                        require(p.pcm.length<=1720 && Base64.getDecoder().decode(p.pcm).size==1280)
+                        require(p.pcm.length<=1720 && p.codec in setOf(PCM_CODEC,OPUS_CODEC))
                         val ok=authority.deliveryAuthorized(token,tenant){_,devices->
-                            hub.frame(peer,DirectLivePacket("frame",p.id,pcm=p.pcm,sequence=p.sequence),devices.map{it.id}.toSet(),store.limits(config).deliveryMaxSeconds*25)
+                            hub.frame(peer,DirectLivePacket("frame",p.id,pcm=p.pcm,sequence=p.sequence,codec=p.codec),devices.map{it.id}.toSet(),store.limits(config).deliveryMaxSeconds*25)
                         }
                         if(!ok) break
                     }
