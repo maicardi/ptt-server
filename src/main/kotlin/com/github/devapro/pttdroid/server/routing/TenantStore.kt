@@ -521,6 +521,20 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         return g
     }
 
+    suspend fun admitGuest(raw: String, id: String, channel: Int, pin: String?, session: PttSession, joined: (PttChannel?) -> Unit): String? = lock.withLock {
+        val g = try { guestLocked(raw) } catch (_: TenantDenied) { return@withLock "unauthorized" }
+        if (g.tenantId != id || g.kind != GuestDestination.CHANNEL || g.destination != channel.toString() ||
+            session.name != g.name || session.receiveOnly || session.reliableGroupRequested ||
+            live.values.any { it.device == g.id }) return@withLock "unauthorized"
+        val s = space(id)
+        session.archiveDeviceId = g.id
+        s.directory.admit(channel, pin) {
+            val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
+            if (p != null) live[session.id] = Live(id, g.id, channel, session)
+            joined(p)
+        }
+    }
+
     suspend fun guestInfo(raw: String): GuestInviteInfo = lock.withLock { guestLocked(raw).info() }
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
