@@ -138,3 +138,8 @@
 }
 
 .build-details{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;color:var(--muted);font-size:12px;margin:12px 0}.build-details code{overflow-wrap:anywhere;min-width:0}.version-label{font-size:12px;font-weight:650;color:var(--muted)}
+
+/* Channel management: active rows, one delete action, and a compact footer. */
+.channel-table th:nth-child(1){width:13%}.channel-table th:nth-child(2){width:40%}.channel-table th:nth-child(3){width:21%;text-align:left}.channel-table th:nth-child(4){width:16%;text-align:center}.channel-table th:nth-child(5){width:10%;text-align:right}
+.channel-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.channel-actions #addChannel{color:var(--accent);border-color:var(--accent);font-weight:650}.channel-actions #addChannel::before{content:"+ ";font-weight:700}.channel-actions #addChannel:disabled{opacity:.45}#channelLimit{margin-top:8px}
+@media(max-width:740px){.channel-table .action-cell{display:flex;justify-content:space-between;align-items:center;grid-column:1/-1;border-top:1px solid var(--line);padding-top:10px}.channel-table td[data-col=newPin]{grid-column:auto}.channel-table .check-cell{align-self:end}.channel-actions>button{flex:1}}
