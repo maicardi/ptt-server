@@ -160,6 +160,11 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
     }
     get("/admin") { call.respondRedirect("/admin/") }
     get("/admin/") { call.adminAsset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
+    get("/admin/icon.svg") {
+        call.protect()
+        val data=ArchiveService::class.java.getResourceAsStream("/branding/walkie-talkie.svg")?.use { it.readBytes() }
+        if(data==null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(data,ContentType.parse("image/svg+xml"))
+    }
     get("/admin/app.js") { call.adminAsset("app.js",ContentType.parse("application/javascript; charset=utf-8")) }
     get("/admin/style.css") { call.adminAsset("style.css",ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/archive") { call.asset("index.html",ContentType.Text.Html.withCharset(Charsets.UTF_8)) }
