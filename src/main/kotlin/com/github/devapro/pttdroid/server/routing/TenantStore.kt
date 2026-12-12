@@ -535,6 +535,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
     }
 
+    internal suspend fun guestScope(raw: String): GuestInvite = lock.withLock { guestLocked(raw) }
+
     suspend fun guestInfo(raw: String): GuestInviteInfo = lock.withLock { guestLocked(raw).info() }
 
     suspend fun catalog(token: String, id: String): ChannelCatalog = lock.withLock {
