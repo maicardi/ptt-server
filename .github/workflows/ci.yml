@@ -130,7 +130,7 @@ jobs:
       - name: Verify healthcheck readable and executable by runtime user
         run: docker run --rm --entrypoint /bin/sh ptt-server:${{ github.sha }} -c 'test -r /app/healthcheck.sh && test -x /app/healthcheck.sh && sh -n /app/healthcheck.sh'
 
-      # Never promote a development build to the production channel.
+      # Release candidates stay separate; the tested v2.3.4 release also updates latest.
       - name: Authenticate to GHCR
         if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || github.ref == 'refs/heads/feature/v2.3.4-admin-ui') && github.event_name != 'pull_request'
         env:
@@ -156,6 +156,8 @@ jobs:
           elif [ "$GITHUB_REF" = "refs/heads/feature/v2.3.4-admin-ui" ]; then
             docker tag "ptt-server:$GITHUB_SHA" "$image:v2.3.4"
             docker push "$image:v2.3.4"
+            docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
+            docker push "$image:latest"
           else
             docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
             docker push "$image:latest"
