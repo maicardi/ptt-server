@@ -66,6 +66,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     if(archive==null) application.monitor.subscribe(ApplicationStopped) { authDb.close() }
     archiveRoutes(config, store, archive, delivery,authDb,policy)
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
+    guestRoutes(relay, store, delivery != null)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {
         post("/activate") {
