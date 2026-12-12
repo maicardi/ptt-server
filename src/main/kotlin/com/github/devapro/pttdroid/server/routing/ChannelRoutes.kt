@@ -170,6 +170,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     )
 
     session.reliableGroupRequested = guestChannel == null && call.request.headers["X-PTT-Reliable-Group"] == "1"
+    session.reliableOpus = guestChannel == null && session.protocolVersion == 2 && call.request.headers["X-PTT-Reliable-Opus"] == "1"
 
     // One writer coroutine per session. Nothing else ever touches this socket's outgoing
     // side, so a stalled or failed write is contained to this session alone.
