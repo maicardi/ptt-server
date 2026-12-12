@@ -77,8 +77,14 @@ jobs:
       - name: Authenticate to GHCR
         if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GHCR_TOKEN" ]; then
+            echo "::error::GHCR_PAT repository secret is missing"
+            exit 1
+          fi
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u maicardi --password-stdin
 
       - name: Publish tested image by commit and stable tag
         if: github.ref == 'refs/heads/feature/multitenant' && github.event_name != 'pull_request'
