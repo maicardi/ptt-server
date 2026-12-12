@@ -15,6 +15,7 @@ internal data class GuestInvite(
     val destination: String,
     val expiresAt: Long,
     val tokenHash: String,
+    val targetDeviceIds: Set<String> = emptySet(),
 ) {
     fun active(now: Long): Boolean = now < expiresAt
     override fun toString(): String = "GuestInvite(id=$id, kind=$kind, expiresAt=$expiresAt)"
