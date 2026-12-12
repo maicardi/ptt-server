@@ -123,3 +123,16 @@
  .admin-page .archive-tabs button{min-width:calc(33.33% - 6px);font-size:13px;padding:8px}
  .section-meta{font-size:11px}
 }
+
+/* Keep intrinsic sizes of tables, forms and translated controls inside the viewport. */
+@media(max-width:740px){
+ .admin-page main,.admin-page .card,.tenant-sections,.admin-table-wrap{min-width:0;max-width:100%}
+ .admin-table-wrap{position:relative;overflow-x:auto}
+ .admin-table thead{inset:0 auto auto 0;clip:rect(0,0,0,0);clip-path:inset(50%);margin:0;padding:0;border:0}
+ .admin-table tr{min-width:0;max-width:100%}
+ .admin-page label,.admin-page .brand,.admin-page .top-actions,.admin-page .buttons{min-width:0;max-width:100%}
+ .admin-page .brand>div{min-width:0;overflow-wrap:anywhere}
+ .admin-page button:not(.icon-action){white-space:normal;overflow-wrap:anywhere;max-width:100%}
+ .admin-page .archive-tabs button{flex:1 1 28%;min-width:0}
+ .admin-page input:not([type=checkbox]),.admin-page select{max-width:100%}
+}
