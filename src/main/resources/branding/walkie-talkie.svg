@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Walkie Talkie</title>
+  <rect x="3" y="3" width="122" height="122" rx="31" fill="#10635e"/>
+  <g fill="#fff">
+    <path d="M47 58 48 30a4.2 4.2 0 0 1 8.4 0L57 58z"/>
+    <rect x="63" y="50" width="10" height="11" rx="4"/>
+    <path d="M39 65a10 10 0 0 1 10-10h23a10 10 0 0 1 10 10l-1.6 33a11 11 0 0 1-11 11H51a11 11 0 0 1-11-11z"/>
+    <rect x="33" y="68" width="4.3" height="16" rx="2.15"/>
+  </g>
+  <g fill="#10635e">
+    <rect x="46.4" y="64" width="28.8" height="5" rx="2.5"/>
+    <rect x="46.4" y="72.5" width="28.8" height="5" rx="2.5"/>
+    <rect x="46.4" y="81" width="28.8" height="5" rx="2.5"/>
+    <rect x="51.2" y="92" width="18.8" height="10.5" rx="5.25"/>
+  </g>
+  <g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round">
+    <path d="M76 44a9 9 0 0 1 7 8"/>
+    <path d="M77 34a20 20 0 0 1 16 17"/>
+    <path d="M80 24a31 31 0 0 1 23 25"/>
+  </g>
+</svg>
