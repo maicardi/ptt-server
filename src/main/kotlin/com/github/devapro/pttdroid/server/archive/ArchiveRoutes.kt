@@ -38,6 +38,7 @@ private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 @Serializable private data class Count(val count: Int)
 @Serializable private data class WebTenantUpdate(val name:String,val maxDevices:Int,val memberInvites:Boolean,val suspended:Boolean)
 @Serializable private data class WebInvite(val role:TenantRole=TenantRole.MEMBER,val mayInvite:Boolean=false)
+@Serializable private data class WebGuest(val name:String,val kind:GuestDestination,val destination:String,val hours:Long)
 @Serializable private data class WebRole(val role:TenantRole,val mayInvite:Boolean=false)
 @Serializable private data class WebPermission(val allowed:Boolean)
 @Serializable private data class BrowserList(val current: String, val browsers: List<ArchiveBrowser>)
@@ -232,6 +233,23 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             delete("/devices/{deviceId}") {
                 val id=call.tenantId(); val device=call.deviceId()
                 call.webAccess("member_revoke","$id/$device") { token,session -> store.revoke(token,session,id,device) } ?: return@delete
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/guests") {
+                val result=call.webAccess { token,session -> store.guests(token,session,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+            post("/guests") {
+                val id=call.tenantId()
+                val result=call.webAccess("guest_create",id) { token,session ->
+                    val req=call.body<WebGuest>()
+                    store.issueGuest(token,session,id,req.name,req.kind,req.destination,req.hours)
+                } ?: return@post
+                call.respond(result)
+            }
+            delete("/guests/{guestId}") {
+                val id=call.tenantId(); val guest=call.parameters["guestId"].orEmpty()
+                call.webAccess("guest_revoke","$id/$guest") { token,session -> store.revokeGuest(token,session,id,guest) } ?: return@delete
                 call.respond(HttpStatusCode.NoContent)
             }
             get("/invites") {
