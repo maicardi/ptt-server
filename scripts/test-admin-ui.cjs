@@ -156,7 +156,7 @@ const {chromium}=require("playwright");
   assert.equal(await page.locator(".browser-table [data-tip=renameBrowser]").getAttribute("title"),"Save browser name");
   await logo.focus();await page.keyboard.press("Enter");
   assert.ok(await page.locator("#panel-overview").isVisible());
-  const guest=await page.context().newPage();
+  const guest=await browser.newPage({viewport:{width:390,height:844},locale:"it-IT"});
   await guest.goto("http://127.0.0.1:"+server.address().port+"/guest/");
   assert.equal(await guest.locator('link[rel="icon"]').getAttribute("href"),"/guest/icon.svg");
   await guest.waitForFunction(()=>document.querySelector("header img").naturalWidth>0);
