@@ -504,7 +504,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (active.count { it.tenantId == id } >= 100) throw TenantConflict()
         val raw = secret()
         val targets = if (kind == GuestDestination.DIRECT) data.devices.filter { it.name.trim().equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } }.map { it.id }.toSet() else emptySet()
-        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw), targets)
+        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw), targets, if (kind == GuestDestination.CHANNEL) space(id).directory.deliveryEpoch(target.toInt()) else null)
         mutate(data.copy(guests = active + guest), a, id, "guest_create")
         IssuedGuestInvite(guest.info(), raw)
     }
@@ -536,7 +536,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
             live.values.any { it.device == g.id }) return@withLock "unauthorized"
         val s = space(id)
         session.archiveDeviceId = g.id
-        s.directory.admit(channel, pin) {
+        s.directory.admitGuest(channel, g.channelEpoch) {
             val p = s.registry.tryJoinChannel(channel, session, config.maxSessionsPerChannel)
             if (p != null) live[session.id] = Live(id, g.id, channel, session)
             joined(p)
@@ -549,7 +549,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val g = guestLocked(raw)
         val protected = if (g.kind == GuestDestination.CHANNEL) {
             val channel = space(g.tenantId).directory.catalog().channels.firstOrNull { it.id.toString() == g.destination && it.enabled } ?: throw TenantDenied()
-            channel.requiresPin
+            if (space(g.tenantId).directory.deliveryEpoch(channel.id) != g.channelEpoch) throw TenantDenied()
+            false
         } else { if (!directGuestValid(g)) throw TenantDenied(); false }
         g.info() to protected
     }
