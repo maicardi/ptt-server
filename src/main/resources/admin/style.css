@@ -143,3 +143,10 @@
 .channel-table th:nth-child(1){width:13%}.channel-table th:nth-child(2){width:40%}.channel-table th:nth-child(3){width:21%;text-align:left}.channel-table th:nth-child(4){width:16%;text-align:center}.channel-table th:nth-child(5){width:10%;text-align:right}
 .channel-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}.channel-actions #addChannel{color:var(--accent);border-color:var(--accent);font-weight:650}.channel-actions #addChannel::before{content:"+ ";font-weight:700}.channel-actions #addChannel:disabled{opacity:.45}#channelLimit{margin-top:8px}
 @media(max-width:740px){.channel-table .action-cell{display:flex;justify-content:space-between;align-items:center;grid-column:1/-1;border-top:1px solid var(--line);padding-top:10px}.channel-table td[data-col=newPin]{grid-column:auto}.channel-table .check-cell{align-self:end}.channel-actions>button{flex:1}}
+
+/* Shared brand icon: keep the header compact and expose keyboard focus. */
+.admin-page .brand-home{flex:0 0 48px;display:grid;place-items:center;width:48px;height:48px;padding:0;border:0;border-radius:12px;background:transparent;line-height:0}
+.admin-page .brand-home img{display:block;width:48px;height:48px}
+.admin-page .brand-home:disabled{opacity:1;cursor:default}
+.admin-page .brand-home:not(:disabled):hover{background:var(--soft)}
+.admin-page .brand-home:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
