@@ -1,0 +1,79 @@
+"use strict";
+/* Raw WebCodecs Opus with the same 40 ms packet contract as Android/Desktop.
+ * Probe actual encoding AND decoding before advertising protocol v2. */
+const GuestOpus=(()=>{
+    const encoderConfig={codec:"opus",sampleRate:48000,numberOfChannels:1,bitrate:24000,bitrateMode:"variable",
+        opus:{format:"opus",frameDuration:40000,signal:"voice",application:"voip",usedtx:false,useinbandfec:false}};
+    const decoderConfig={codec:"opus",sampleRate:48000,numberOfChannels:1};
+    function samples(p){
+        if(!p.length)return 0;
+        const toc=p[0],c=toc>>3,per=c>=16?120<<(c&3):c>=12?480<<(c&1):(c&3)===3?2880:480<<(c&3);
+        return per*((toc&3)===0?1:(toc&3)!==3?2:p.length>=2?p[1]&63:0)
+    }
+    function check(p){if(!p.length||p.length>1275||samples(p)!==1920)throw Error("Invalid Opus packet");return p}
+    function frame(p){check(p);const b=new Uint8Array(p.length+2);new DataView(b.buffer).setUint16(0,p.length);b.set(p,2);return b}
+    function* packets(buffer){const bytes=new Uint8Array(buffer),v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let pos=0,n=0;
+        if(!bytes.length)throw Error("Empty Opus");
+        while(pos<bytes.length){if(bytes.length-pos<2||++n>90000)throw Error("Invalid Opus framing");
+            const size=v.getUint16(pos);pos+=2;if(size>bytes.length-pos)throw Error("Truncated Opus");
+            yield check(bytes.slice(pos,pos+size));pos+=size
+        }
+    }
+    class Encoder {
+        constructor(output,error){this.count=0;this.emitted=0;this.failed=false;
+            this.codec=new AudioEncoder({output:chunk=>{
+                try{
+                    const p=new Uint8Array(chunk.byteLength);chunk.copyTo(p);check(p);
+                    if(this.emitted>=this.count)throw Error("Unexpected Opus output");
+                    this.emitted++;output(p)
+                }catch(e){this.failed=true;error(e)}
+            },error:e=>{this.failed=true;error(e)}});
+            this.codec.configure(encoderConfig)
+        }
+        push(buffer){
+            if(this.failed||this.codec.encodeQueueSize>16||buffer.byteLength!==1280)throw Error("Opus encoder unavailable");
+            const v=new DataView(buffer),pcm=new Int16Array(1920);
+            // The worklet produces 16 kHz. WebCodecs implementations commonly require 48 kHz.
+            for(let i=0;i<640;i++){const a=v.getInt16(i*2,true),b=i<639?v.getInt16(i*2+2,true):a;
+                pcm[i*3]=a;pcm[i*3+1]=Math.round((2*a+b)/3);pcm[i*3+2]=Math.round((a+2*b)/3)}
+            const data=new AudioData({format:"s16",sampleRate:48000,numberOfFrames:1920,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
+            this.count++;try{this.codec.encode(data)}finally{data.close()}
+        }
+        async finish(){await this.codec.flush();if(this.failed||this.emitted!==this.count)throw Error("Incomplete Opus encoding")}
+        close(){if(this.codec.state!=="closed")this.codec.close()}
+    }
+    class Decoder {
+        constructor(output,error){this.count=0;this.frames=0;this.failed=false;
+            this.codec=new AudioDecoder({output:data=>{
+                try{
+                    if(data.numberOfChannels!==1)throw Error("Invalid Opus channels");
+                    const pcm=new Float32Array(data.numberOfFrames);data.copyTo(pcm,{planeIndex:0,format:"f32-planar"});
+                    this.frames+=data.numberOfFrames/data.sampleRate*48000;
+                    output(pcm,data.sampleRate)
+                }catch(e){this.failed=true;error(e)}finally{data.close()}
+            },error:e=>{this.failed=true;error(e)}});
+            this.codec.configure(decoderConfig)
+        }
+        push(packet){check(packet);if(this.failed||this.codec.decodeQueueSize>128)throw Error("Opus decoder unavailable");
+            this.codec.decode(new EncodedAudioChunk({type:"key",timestamp:this.count++*40000,duration:40000,data:packet}))
+        }
+        async finish(){await this.codec.flush();if(this.failed||Math.abs(this.frames-this.count*1920)>1)throw Error("Incomplete Opus decoding")}
+        close(){if(this.codec.state!=="closed")this.codec.close()}
+    }
+    async function probe(){
+        let enc,dec;
+        try{
+            if(typeof AudioEncoder==="undefined"||typeof AudioDecoder==="undefined")return false;
+            if(!(await AudioEncoder.isConfigSupported(encoderConfig)).supported||!(await AudioDecoder.isConfigSupported(decoderConfig)).supported)return false;
+            const output=[];let failed=false;
+            enc=new Encoder(p=>output.push(p),()=>{failed=true});
+            for(let i=0;i<3;i++)enc.push(new ArrayBuffer(1280));
+            await enc.finish();
+            let frames=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000},()=>{failed=true});
+            for(const p of output)dec.push(p);
+            await dec.finish();
+            return !failed&&output.length===3&&Math.abs(frames-5760)<=1
+        }catch{return false}finally{enc?.close();dec?.close()}
+    }
+    return {Encoder,Decoder,frame,packets,probe,check}
+})();
