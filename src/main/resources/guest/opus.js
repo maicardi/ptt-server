@@ -20,18 +20,20 @@ const GuestOpus=(()=>{
         }
     }
     class Encoder {
-        constructor(output,error){this.count=0;this.emitted=0;this.failed=false;
+        constructor(output,error){this.count=0;this.emitted=0;this.failed=false;this.flushing=false;
             this.codec=new AudioEncoder({output:chunk=>{
                 try{
                     const p=new Uint8Array(chunk.byteLength);chunk.copyTo(p);check(p);
-                    if(this.emitted>=this.count)throw Error("Unexpected Opus output");
+                    // Chromium flushes one additional 40 ms packet to preserve the encoder lookahead.
+                    // Forward it as part of the canonical burst, never silently discard the tail.
+                    if(this.emitted>=this.count+(this.flushing&&this.count>0?1:0))throw Error("Unexpected Opus output");
                     this.emitted++;output(p)
                 }catch(e){this.failed=true;error(e)}
             },error:e=>{this.failed=true;error(e)}});
             this.codec.configure(encoderConfig)
         }
         push(buffer){
-            if(this.failed||this.codec.encodeQueueSize>16||buffer.byteLength!==1280)throw Error("Opus encoder unavailable");
+            if(this.flushing||this.failed||this.codec.encodeQueueSize>16||buffer.byteLength!==1280)throw Error("Opus encoder unavailable");
             const v=new DataView(buffer),pcm=new Int16Array(1920);
             // The worklet produces 16 kHz. WebCodecs implementations commonly require 48 kHz.
             for(let i=0;i<640;i++){const a=v.getInt16(i*2,true),b=i<639?v.getInt16(i*2+2,true):a;
@@ -39,7 +41,7 @@ const GuestOpus=(()=>{
             const data=new AudioData({format:"s16",sampleRate:48000,numberOfFrames:1920,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
             this.count++;try{this.codec.encode(data)}finally{data.close()}
         }
-        async finish(){await this.codec.flush();if(this.failed||this.emitted!==this.count)throw Error("Incomplete Opus encoding")}
+        async finish(){this.flushing=true;await this.codec.flush();if(this.failed||this.emitted<this.count||this.emitted>this.count+(this.count>0?1:0))throw Error("Incomplete Opus encoding")}
         close(){if(this.codec.state!=="closed")this.codec.close()}
     }
     class Decoder {
@@ -72,7 +74,7 @@ const GuestOpus=(()=>{
             let frames=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;diagnostic({frames:pcm.length,rate})},e=>{failed=true;diagnostic(String(e))});
             for(const p of output)dec.push(p);
             await dec.finish();
-            return !failed&&output.length===3&&Math.abs(frames-5760)<=1
+            return !failed&&output.length>=3&&output.length<=4&&Math.abs(frames-output.length*1920)<=1
         }catch(e){diagnostic(String(e));return false}finally{enc?.close();dec?.close()}
     }
     return {Encoder,Decoder,frame,packets,probe,check}
