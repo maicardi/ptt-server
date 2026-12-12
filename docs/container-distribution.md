@@ -13,3 +13,7 @@ For a future configured Compose installation:
     docker compose up -d
 
 Public distribution will use the same commands without registry credentials after the package is explicitly made public.
+
+## CI caching and runtime packaging
+
+The CI runs Gradle build and installDist together, then transfers a tar of the tested runtime to the Docker job. The runtime-only Dockerfile does not resolve Maven dependencies or compile Kotlin. Tar preserves launcher permissions. Gradle dependency caches are writable on push builds, and Docker Buildx uses the GitHub Actions layer cache. HTTP 429 dependency failures are retried up to two times; other failures remain fatal. The root Dockerfile remains available for independent source builds. No credentials are included in the runtime artifact or layer cache.

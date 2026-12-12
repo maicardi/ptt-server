@@ -30,12 +30,36 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name != 'push' }}
 
       - name: Test offline migration preflight
         run: python3 scripts/test-tenant-migration.py
 
-      - name: Build & test
-        run: ./gradlew build
+      - name: Build, test and prepare runtime distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew build installDist 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Fq 'Received status code 429' "$RUNNER_TEMP/gradle-build.log"; then
+              exit 1
+            fi
+            echo "::warning::Maven rate limited dependency resolution; retrying"
+            sleep "$((attempt * 15))"
+          done
+          test -x build/install/PTTdroidServer/bin/PTTdroidServer
+          tar -C build/install -cf "$RUNNER_TEMP/ptt-server-runtime.tar" PTTdroidServer
+
+      - name: Upload tested runtime for Docker packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptt-server-runtime
+          path: ${{ runner.temp }}/ptt-server-runtime.tar
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Upload test report
         if: always()
@@ -64,11 +88,30 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build the image
+      - uses: actions/download-artifact@v4
+        with:
+          name: ptt-server-runtime
+          path: .ci-runtime
+      - name: Prepare Docker context from tested distribution
         run: |
-          docker build --label org.opencontainers.image.source=https://github.com/maicardi/ptt-server \
-            --label org.opencontainers.image.revision=${{ github.sha }} \
-            -t ptt-server:${{ github.sha }} .
+          tar -xf .ci-runtime/ptt-server-runtime.tar -C .ci-runtime
+          rm .ci-runtime/ptt-server-runtime.tar
+          cp docker/healthcheck.sh .ci-runtime/healthcheck.sh
+          cp docker/Dockerfile.ci .ci-runtime/Dockerfile
+          test -x .ci-runtime/PTTdroidServer/bin/PTTdroidServer
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image without recompiling
+        uses: docker/build-push-action@v6
+        with:
+          context: .ci-runtime
+          load: true
+          push: false
+          tags: ptt-server:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/maicardi/ptt-server
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=ptt-server-runtime
+          cache-to: type=gha,scope=ptt-server-runtime,mode=max,ignore-error=true
 
       - name: Verify healthcheck readable and executable by runtime user
         run: docker run --rm --entrypoint /bin/sh ptt-server:${{ github.sha }} -c 'test -r /app/healthcheck.sh && test -x /app/healthcheck.sh && sh -n /app/healthcheck.sh'
