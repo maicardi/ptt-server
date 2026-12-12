@@ -95,10 +95,9 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
         val holder = floorHolderId
         when (holder) {
             null -> {
-                // Reliable live bursts use PCM so the receiver can prove byte-for-byte
-                // completeness against the deferred canonical recording. Legacy/ordinary TX
-                // keeps its previous negotiated codec.
-                floorEncoding = if(requester.reliableGroup) "pcm16le" else nextEncoding()
+                // An old reliable sender persists PCM. New senders persist the same Opus
+                // packets that they send live. A v1 listener still forces the existing PCM fallback.
+                floorEncoding = if(requester.reliableGroup && !requester.reliableOpus) "pcm16le" else nextEncoding()
                 deliveryId = if(requester.reliableGroup) java.util.UUID.randomUUID().toString() else null
                 deliveryStartedAtMs = deliveryId?.let { System.currentTimeMillis() }
                 streamId++
