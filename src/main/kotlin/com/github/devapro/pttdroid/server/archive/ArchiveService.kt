@@ -157,17 +157,18 @@ internal class ArchiveService(private val config: ServerConfig,val policy:com.gi
      * only pending imports. An explicit archive deletion never reappears on retry.
      */
     @Synchronized fun importCanonical(record:ArchiveRecord,pcm:ByteArray):Boolean {
-        require(record.kind in setOf("GROUP","DIRECT") && record.codec=="pcm16le")
+        require(record.kind in setOf("GROUP","DIRECT") && record.codec in setOf("pcm16le","opus"))
         if(record.kind=="DIRECT" && !directEnabled) return false
         if(captures.containsKey(record.id)) return false
         if(db.wasDeleted(record.id)) return true
         val old=db.get(record.id)
         if(old?.reason=="canonical_delivery" && Files.isRegularFile(path(old))) return true
-        if(old!=null && (old.tenantId!=record.tenantId || old.deviceId!=record.deviceId || old.kind!=record.kind || old.codec!="pcm16le")) return false
+        if(old!=null && (old.tenantId!=record.tenantId || old.deviceId!=record.deviceId || old.kind!=record.kind || old.codec!=record.codec)) return false
         val counter=if(record.kind=="DIRECT") directUsed else used
         val limit=if(record.kind=="DIRECT") policy.current.archiveDirectMaxBytes else policy.current.archiveMaxBytes
         val oldBytes=if(Files.isRegularFile(path(record))) Files.size(path(record)) else 0L
-        val bytes=pcm.size.toLong()+44
+        val opus=record.codec=="opus"
+        val bytes=if(opus) com.github.devapro.pttdroid.server.delivery.DeliveryAudio.oggBytes(pcm) else pcm.size.toLong()+44
         val extra=(bytes-oldBytes).coerceAtLeast(0)
         if(Files.getFileStore(root).usableSpace<config.archiveMinFreeBytes+bytes) return false
         while(true) {
@@ -178,11 +179,15 @@ internal class ArchiveService(private val config: ServerConfig,val policy:com.gi
         val tmp=path(record).resolveSibling(record.id+".canonical.tmp")
         var moved=false
         try {
-            ArchiveAudio(tmp,false).use { check(it.append(pcm)) }
+            var duration=0L
+            ArchiveAudio(tmp,opus).use { writer ->
+                if(opus) for(packet in com.github.devapro.pttdroid.server.delivery.DeliveryAudio.packets(pcm)) check(writer.append(packet))
+                else check(writer.append(pcm))
+                duration=writer.durationMs
+            }
             Files.move(tmp,path(record),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
             moved=true
             counter.addAndGet(bytes-oldBytes-extra)
-            val duration=pcm.size/32L
             db.save(record.copy(endedAt=record.startedAt+duration,durationMs=duration,sizeBytes=bytes,
                 status="complete",reason="canonical_delivery",peers=old?.peers ?: record.peers))
             return true
