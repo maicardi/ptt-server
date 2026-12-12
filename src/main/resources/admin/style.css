@@ -136,3 +136,5 @@
  .admin-page .archive-tabs button{flex:1 1 28%;min-width:0}
  .admin-page input:not([type=checkbox]),.admin-page select{max-width:100%}
 }
+
+.build-details{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;color:var(--muted);font-size:12px;margin:12px 0}.build-details code{overflow-wrap:anywhere;min-width:0}.version-label{font-size:12px;font-weight:650;color:var(--muted)}
