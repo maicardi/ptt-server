@@ -31,7 +31,7 @@ class WebAdminTest {
                 val overview=client.get("/admin/api/overview"){header(HttpHeaders.Cookie,cookies)}
                 assertEquals(200,overview.status.value)
                 val build=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.admin.AdminOverview>(overview.bodyAsText()).build
-                assertEquals("2.3.4",build.version)
+                assertEquals("2.3.5",build.version)
                 assertEquals(System.getenv("GITHUB_SHA") ?: "unknown",build.revision)
                 assertEquals(200,client.get("/archive/api/policy"){header(HttpHeaders.Cookie,cookies)}.status.value)
                 assertEquals(401,client.get("/admin/api/tenants/family/devices").status.value)
@@ -42,7 +42,11 @@ class WebAdminTest {
                 }
                 assertEquals(200,created.status.value)
                 val id=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.routing.TenantInfo>(created.bodyAsText()).id
-                assertEquals(200,client.get("/admin/api/tenants/$id/channels"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                val channels=client.get("/admin/api/tenants/$id/channels"){header(HttpHeaders.Cookie,cookies)}
+                assertEquals(200,channels.status.value)
+                val catalog=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.routing.ChannelCatalog>(channels.bodyAsText())
+                assertEquals(20,catalog.channels.size)
+                assertEquals(listOf(com.github.devapro.pttdroid.server.routing.ChannelInfo(1,"Canale 1")),catalog.channels.filter { it.enabled })
                 val invite=client.post("/admin/api/tenants/$id/invites"){
                     header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")
                     contentType(ContentType.Application.Json);setBody("""{"role":"MEMBER"}""")
