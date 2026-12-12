@@ -11,7 +11,7 @@ const {chromium}=require("playwright");
   {id:"2",name:"Marco",role:"ADMIN",mayInvite:false,mayMultiRx:true,description:{platform:"Linux",manufacturer:"Intel(R) Client Systems",model:"NUC11PHI7"}},
   {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
  ];
- let guests=[],calls=[],failRx=false;
+ let guests=[],calls=[],failRx=false,overviewGate=null;
  let catalog={revision:0,channels:Array.from({length:20},(_,i)=>({id:i+1,name:i===0?"Family":i===2?"Protected":"Old",enabled:i===0||i===2,protected:i===2}))};
  const prefix="/admin/api/tenants/family";
  const root=path.resolve(__dirname,"../src/main/resources");
@@ -20,7 +20,7 @@ const {chromium}=require("playwright");
   const json=(data,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(data))};
   const empty=(status=204)=>{res.writeHead(status);res.end()};
   if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
-  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.6",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});
+  if(p==="/admin/api/overview"){if(overviewGate)await overviewGate;return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.6",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});}
   if(p===prefix+"/channels"&&req.method==="GET")return json(catalog);
   if(p===prefix+"/channels"&&req.method==="PUT"){
    let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);
@@ -71,7 +71,13 @@ const {chromium}=require("playwright");
   assert.ok(await page.locator("#panel-overview").isVisible());
   assert.ok(await page.locator("#panel-tenants").isHidden());
   assert.equal(await page.locator('[data-panel="overview"]').getAttribute("aria-pressed"),"true");
-  await page.locator('[data-panel="tenants"]').click();
+  let releaseOverview;
+  overviewGate=new Promise(resolve=>{releaseOverview=resolve});
+  try{
+   await page.locator('[data-panel="tenants"]').click();
+   assert.ok(await page.locator("#panel-tenants").isVisible());
+   assert.ok(await page.locator("#tenantDetail").isHidden(),"stale tenant detail must not be editable while loading");
+  }finally{releaseOverview();overviewGate=null}
   const rows=page.locator(".device-table tbody tr");
   await rows.nth(2).waitFor();
   assert.equal(await rows.count(),3);
