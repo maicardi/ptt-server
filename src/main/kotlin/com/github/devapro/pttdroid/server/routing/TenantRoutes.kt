@@ -5,6 +5,7 @@ import com.github.devapro.pttdroid.server.archive.ArchiveService
 import com.github.devapro.pttdroid.server.archive.archiveRoutes
 import com.github.devapro.pttdroid.server.delivery.DeliveryStore
 import com.github.devapro.pttdroid.server.delivery.deliveryRoutes
+import com.github.devapro.pttdroid.server.delivery.guestDirectRoutes
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
 import io.ktor.http.HttpStatusCode
@@ -68,7 +69,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     val directHub = com.github.devapro.pttdroid.server.delivery.DirectLiveHub()
     guestRoutes(relay, store, delivery != null)
-    if (delivery != null) com.github.devapro.pttdroid.server.delivery.guestDirectRoutes(relay, store, delivery, directHub)
+    if (delivery != null) guestDirectRoutes(relay, store, delivery, directHub)
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v3") {
         post("/activate") {
