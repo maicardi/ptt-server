@@ -1,7 +1,8 @@
 package com.github.devapro.pttdroid.server.archive
 
 import com.github.devapro.pttdroid.server.ServerConfig
-import com.github.devapro.pttdroid.server.routing.TenantStore
+import com.github.devapro.pttdroid.server.routing.*
+import kotlinx.serialization.SerializationException
 import io.ktor.http.*
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.http.content.LocalFileContent
@@ -35,6 +36,10 @@ private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 @Serializable private data class Ids(val ids: List<String>)
 @Serializable private data class Rename(val name: String)
 @Serializable private data class Count(val count: Int)
+@Serializable private data class WebTenantUpdate(val name:String,val maxDevices:Int,val memberInvites:Boolean,val suspended:Boolean)
+@Serializable private data class WebInvite(val role:TenantRole=TenantRole.MEMBER,val mayInvite:Boolean=false)
+@Serializable private data class WebRole(val role:TenantRole,val mayInvite:Boolean=false)
+@Serializable private data class WebPermission(val allowed:Boolean)
 @Serializable private data class BrowserList(val current: String, val browsers: List<ArchiveBrowser>)
 
 private class ArchiveAuth(private val config: ServerConfig, private val db: ArchiveDatabase) {
@@ -128,6 +133,20 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         if(!mutationAllowed()) { respond(HttpStatusCode.Forbidden); return null }
         return principal(true)
     }
+    // All web administration uses the same validated domain mutations as the radio admin API.
+    suspend fun <T:Any> ApplicationCall.webAccess(action:String?=null,target:String="",block:suspend (String,String)->T):T? {
+        val b=(if(action==null) principal() else writePrincipal()) ?: return null
+        return try {
+            withContext(Dispatchers.IO) {
+                val result=store.withWebAdmin(block)
+                if(action!=null) authDb.audit(b.id,action,target)
+                result
+            }
+        } catch(_:TenantDenied) { respond(HttpStatusCode.Forbidden);null }
+        catch(_:TenantConflict) { respond(HttpStatusCode.Conflict);null }
+        catch(_:SerializationException) { respond(HttpStatusCode.BadRequest);null }
+        catch(_:IllegalArgumentException) { respond(HttpStatusCode.BadRequest);null }
+    }
     suspend fun ApplicationCall.adminAsset(name:String,type:ContentType) {
         protect()
         val data=ArchiveService::class.java.getResourceAsStream("/admin/"+name)?.use { it.readBytes() }
@@ -147,6 +166,95 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
 
     val telegram=com.github.devapro.pttdroid.server.admin.TelegramSettings(java.nio.file.Path.of(config.tenantDataDir),config.superAdminToken)
     route("/admin/api") {
+        post("/tenants") {
+            val result=call.webAccess("tenant_create") { token,session -> store.create(token,session,call.body<Rename>().name) } ?: return@post
+            call.respond(result)
+        }
+        route("/tenants/{tenantId}") {
+            fun ApplicationCall.tenantId()=parameters["tenantId"].orEmpty()
+            fun ApplicationCall.deviceId()=parameters["deviceId"].orEmpty()
+            put {
+                val id=call.tenantId()
+                val result=call.webAccess("tenant_configure",id) { token,session ->
+                    val req=call.body<WebTenantUpdate>()
+                    store.configure(token,session,id,req.name,req.maxDevices,req.memberInvites,req.suspended)
+                } ?: return@put
+                call.respond(result)
+            }
+            delete {
+                val id=call.tenantId()
+                call.webAccess("tenant_delete",id) { token,session -> store.delete(token,session,id) } ?: return@delete
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/channels") {
+                val result=call.webAccess { token,_ -> store.catalog(token,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+            put("/channels") {
+                val id=call.tenantId()
+                val result=call.webAccess("channels_update",id) { token,session ->
+                    store.updateChannels(token,session,id,call.body<ChannelUpdate>()) ?: throw TenantConflict()
+                } ?: return@put
+                call.respond(result)
+            }
+            get("/devices") {
+                val result=call.webAccess { token,session -> store.devices(token,session,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+            put("/devices/{deviceId}/role") {
+                val id=call.tenantId(); val device=call.deviceId()
+                call.webAccess("role_change","$id/$device") { token,session ->
+                    val req=call.body<WebRole>()
+                    store.setRole(token,session,id,device,req.role,req.mayInvite)
+                } ?: return@put
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/devices/{deviceId}/multirx") {
+                val id=call.tenantId(); val device=call.deviceId()
+                call.webAccess("member_multirx_permission","$id/$device") { token,session ->
+                    store.setMultiRx(token,session,id,device,call.body<WebPermission>().allowed)
+                } ?: return@put
+                call.respond(HttpStatusCode.NoContent)
+            }
+            put("/devices/{deviceId}/invite") {
+                val id=call.tenantId(); val device=call.deviceId()
+                call.webAccess("member_invite_permission","$id/$device") { token,session ->
+                    store.setMemberInvite(token,session,id,device,call.body<WebPermission>().allowed)
+                } ?: return@put
+                call.respond(HttpStatusCode.NoContent)
+            }
+            post("/devices/{deviceId}/disconnect") {
+                val id=call.tenantId(); val device=call.deviceId()
+                call.webAccess("member_disconnect","$id/$device") { token,session -> store.disconnect(token,session,id,device) } ?: return@post
+                call.respond(HttpStatusCode.NoContent)
+            }
+            delete("/devices/{deviceId}") {
+                val id=call.tenantId(); val device=call.deviceId()
+                call.webAccess("member_revoke","$id/$device") { token,session -> store.revoke(token,session,id,device) } ?: return@delete
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/invites") {
+                val result=call.webAccess { token,session -> store.invites(token,session,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+            post("/invites") {
+                val id=call.tenantId()
+                val result=call.webAccess("invite_create",id) { token,session ->
+                    val req=call.body<WebInvite>()
+                    store.issue(token,session,id,req.role,req.mayInvite)
+                } ?: return@post
+                call.respond(result)
+            }
+            delete("/invites/{inviteId}") {
+                val id=call.tenantId(); val invite=call.parameters["inviteId"].orEmpty()
+                call.webAccess("invite_revoke","$id/$invite") { token,session -> store.cancelInvite(token,session,id,invite) } ?: return@delete
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/audit") {
+                val result=call.webAccess { token,session -> store.audit(token,session,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+        }
         get("/overview") {
             call.principal() ?: return@get
             call.respond(com.github.devapro.pttdroid.server.admin.AdminOverview(store.webTenants(),service!=null,delivery!=null,telegram.status()))

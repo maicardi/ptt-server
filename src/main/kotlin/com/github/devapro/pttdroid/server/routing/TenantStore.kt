@@ -81,6 +81,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     private val spaces = mutableMapOf<String, Space>()
     private val live = mutableMapOf<String, Live>()
     private val elevated = mutableMapOf<String, Elevated>()
+    // Short-lived internal bridge for authenticated web requests; never returned to clients.
+    private val webElevated = mutableMapOf<String, Elevated>()
     private val attempts = mutableMapOf<String, Pair<Int, Long>>()
     @Volatile private var data: TenantData
 
@@ -149,7 +151,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     private fun elevation(token: String, session: String): String {
         val id = actor(token)
         if (session.length != 43) throw TenantDenied()
-        val e = elevated[hash(session)] ?: throw TenantDenied()
+        val e = elevated[hash(session)] ?: webElevated[hash(session)] ?: throw TenantDenied()
         if (e.actor != id || e.expiry <= clock()) throw TenantDenied()
         return id
     }
@@ -237,6 +239,21 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
     // Internal only: callers must already hold a verified Super Admin browser session.
     internal suspend fun webTenants():List<TenantInfo> = lock.withLock { data.tenants }
+    /** Only the web routes may call this, after verifying the Super Admin browser session.
+     * Each operation receives an internal, short-lived elevation without invalidating
+     * independent radio admin sessions. Never serialize or log these credentials.
+     */
+    internal suspend fun <T> withWebAdmin(block:suspend (String,String)->T):T {
+        val session=lock.withLock {
+            val now=clock()
+            webElevated.entries.removeIf { it.value.expiry<=now }
+            val value=secret()
+            webElevated[hash(value)]=Elevated("super",now+60_000L)
+            value
+        }
+        try { return block(config.superAdminToken,session) }
+        finally { withContext(NonCancellable) { lock.withLock { webElevated.remove(hash(session)) } } }
+    }
     suspend fun all(token: String, session: String): List<TenantInfo> = lock.withLock { superAdmin(token, session); data.tenants }
     suspend fun create(token: String, session: String, name: String): TenantInfo = lock.withLock {
         val a = superAdmin(token, session)

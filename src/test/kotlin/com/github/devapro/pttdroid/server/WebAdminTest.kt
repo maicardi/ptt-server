@@ -30,6 +30,27 @@ class WebAdminTest {
                 assertTrue(cookies.contains("ptt_admin_session="))
                 assertEquals(200,client.get("/admin/api/overview"){header(HttpHeaders.Cookie,cookies)}.status.value)
                 assertEquals(200,client.get("/archive/api/policy"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                assertEquals(401,client.get("/admin/api/tenants/family/devices").status.value)
+                assertEquals(403,client.post("/admin/api/tenants"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                val created=client.post("/admin/api/tenants"){
+                    header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")
+                    contentType(ContentType.Application.Json);setBody("""{"name":"Test web"}""")
+                }
+                assertEquals(200,created.status.value)
+                val id=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.routing.TenantInfo>(created.bodyAsText()).id
+                assertEquals(200,client.get("/admin/api/tenants/$id/channels"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                val invite=client.post("/admin/api/tenants/$id/invites"){
+                    header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")
+                    contentType(ContentType.Application.Json);setBody("""{"role":"MEMBER"}""")
+                }
+                assertEquals(200,invite.status.value)
+                val issued=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.routing.IssuedInvite>(invite.bodyAsText())
+                val listed=client.get("/admin/api/tenants/$id/invites"){header(HttpHeaders.Cookie,cookies)}
+                assertEquals(200,listed.status.value)
+                assertFalse(listed.bodyAsText().contains(issued.code))
+                assertEquals(204,client.delete("/admin/api/tenants/$id/invites/${issued.id}"){header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")}.status.value)
+                assertEquals(400,client.delete("/admin/api/tenants/family"){header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")}.status.value)
+                assertEquals(204,client.delete("/admin/api/tenants/$id"){header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")}.status.value)
                 assertEquals(403,client.put("/admin/api/telegram"){header(HttpHeaders.Cookie,cookies)}.status.value)
                 val bot="123456:abcdefghijklmnopqrstuv"
                 val update=client.put("/admin/api/telegram"){
