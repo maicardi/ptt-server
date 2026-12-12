@@ -41,6 +41,7 @@ jobs:
         run: |
           node --check src/main/resources/guest/app.js
           node --check src/main/resources/guest/audio.js
+          if [ -f src/main/resources/guest/opus.js ]; then node --check src/main/resources/guest/opus.js; fi
           node --check src/main/resources/admin/app.js
 
       - name: Admin browser regression
@@ -49,6 +50,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/admin-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/admin-browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-admin-ui.cjs
+          if [ -f scripts/test-guest-opus.cjs ]; then NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-guest-opus.cjs; fi
 
       - name: Build, test and prepare runtime distribution
         shell: bash
