@@ -131,6 +131,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     guestChannel: Int? = null,
     guestName: String? = null,
     guestPin: String? = null,
+    guestProtocol: Int = 1,
 ) {
     val requestedVersion = if (guestChannel != null) "1" else call.request.queryParameters["v"]
     val version = requestedVersion?.toIntOrNull() ?: 1
@@ -142,7 +143,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         return
     }
 
-    val negotiatedVersion = if (guestChannel == null && (version == 2 || call.request.headers["X-PTT-Protocol"] == "2")) 2 else 1
+    val negotiatedVersion = if(guestChannel!=null) guestProtocol else if(version==2 || call.request.headers["X-PTT-Protocol"]=="2") 2 else 1
 
     // The old server routed /channel/* and never read the wildcard, so every client on
     // every channel shared one global broadcast group. Parse and validate it properly.
