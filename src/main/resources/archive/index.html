@@ -41,7 +41,7 @@
 <section class="card records"><div class="toolbar"><h2 id="count"></h2><button id="refresh" data-t="refresh">Aggiorna</button><button id="csv" data-t="csv">CSV</button><button id="playlist" data-t="playlist">Riproduci selezionati</button><button id="zip" data-t="zip">ZIP</button><button id="deleteSelected" class="danger" data-t="delete">Elimina</button></div>
 <label class="check"><input type="checkbox" id="selectAll"> <span data-t="selectAll">Seleziona pagina</span></label><div id="records"></div><div class="pagination"><button id="prev" data-t="prev">Precedente</button><span id="page"></span><button id="next" data-t="next">Successiva</button></div></section>
 <p class="foot" data-t="presenceNotice">Presenza sul canale ≠ ascolto effettivo. Gli orari sono mostrati nel fuso locale del browser.</p></div>
-<section id="settingsPanel" hidden><div class="card"><h2 data-t="settingsTab">Configurazione</h2><div id="policyInfo"></div></div>
+<section id="settingsPanel" hidden><div class="card"><h2 data-t="settingsTab">Configurazione</h2><p id="policyInfo" role="status"></p><form id="policyForm" class="policy-form" hidden><div id="policyFields"></div><p data-t="policyEffect">Le nuove durate di recapito valgono per i nuovi messaggi. Ridurre la conservazione archivio può eliminare registrazioni esistenti.</p><div class="buttons"><button type="submit" class="primary" data-t="policySave">Salva impostazioni</button><button type="button" id="policyReload" data-t="refresh">Aggiorna</button></div></form></div>
 <details class="card"><summary data-t="browsers">Browser autorizzati</summary><div id="browsers"></div></details>
 <details class="card"><summary data-t="audit">Audit amministrativo</summary><div id="audit" class="audit"></div></details>
 </section>
