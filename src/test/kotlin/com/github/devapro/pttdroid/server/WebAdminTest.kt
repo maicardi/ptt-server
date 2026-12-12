@@ -1,0 +1,63 @@
+package com.github.devapro.pttdroid.server
+
+import com.github.devapro.pttdroid.server.plugins.pttModule
+import com.github.devapro.pttdroid.server.admin.TelegramSettings
+import com.github.devapro.pttdroid.server.admin.TelegramUpdate
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import io.ktor.server.testing.testApplication
+import java.nio.file.Files
+import kotlin.test.*
+
+class WebAdminTest {
+    @Test fun admin_without_archive_requires_shared_login_and_csrf() {
+        val root=Files.createTempDirectory("web-admin")
+        val token="b".repeat(64)
+        try {
+            testApplication {
+                application { pttModule(testConfig(accessToken="legacy").copy(multiTenantEnabled=true,tenantDataDir=root.toString(),superAdminToken=token,adminPassword="004211")) }
+                assertEquals(200,client.get("/admin/").status.value)
+                assertEquals(401,client.get("/admin/api/overview").status.value)
+                assertEquals(403,client.post("/archive/api/login").status.value)
+                val login=client.post("/archive/api/login") {
+                    header("X-PTT-Archive-Request","1")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"token":"$token","pin":"004211","name":"test"}""")
+                }
+                assertEquals(204,login.status.value)
+                val cookies=login.headers.getAll(HttpHeaders.SetCookie).orEmpty().filter { it.startsWith("ptt_admin_") }.joinToString("; ") { it.substringBefore(';') }
+                assertTrue(cookies.contains("ptt_admin_session="))
+                assertEquals(200,client.get("/admin/api/overview"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                assertEquals(200,client.get("/archive/api/policy"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                assertEquals(403,client.put("/admin/api/telegram"){header(HttpHeaders.Cookie,cookies)}.status.value)
+                val bot="123456:abcdefghijklmnopqrstuv"
+                val update=client.put("/admin/api/telegram"){
+                    header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"enabled":true,"token":"$bot","chatId":"123","events":["update"]}""")
+                }
+                assertEquals(200,update.status.value)
+                assertFalse(update.bodyAsText().contains(bot))
+                assertFalse(Files.readString(root.resolve("telegram-settings.json")).contains(bot))
+                assertEquals(204,client.post("/archive/api/logout"){header(HttpHeaders.Cookie,cookies);header("X-PTT-Archive-Request","1")}.status.value)
+                assertEquals(401,client.get("/admin/api/overview"){header(HttpHeaders.Cookie,cookies)}.status.value)
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun telegram_settings_survive_restart_and_can_be_cleared() {
+        val root=Files.createTempDirectory("telegram")
+        try {
+            val secret="c".repeat(64)
+            val s=TelegramSettings(root,secret)
+            s.update(TelegramUpdate(true,"123456:abcdefghijklmnopqrstuv","-123",setOf("backup")))
+            val restored=TelegramSettings(root,secret)
+            assertTrue(restored.status().configured)
+            assertTrue(restored.status().enabled)
+            assertEquals(setOf("backup"),restored.status().events)
+            restored.update(TelegramUpdate(false,null,"",emptySet(),true))
+            assertFalse(TelegramSettings(root,secret).status().configured)
+        } finally { root.toFile().deleteRecursively() }
+    }
+}

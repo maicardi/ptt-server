@@ -33,7 +33,15 @@ internal class TelegramSettings(root:Path,secret:String) {
     private val key=SecretKeySpec(MessageDigest.getInstance("SHA-256").digest(("PTT-telegram-v1:"+secret).encodeToByteArray()),"AES")
     private val random=SecureRandom()
     private val allowed=setOf("update","build","backup","rollback","restart","storage","release")
-    private var value=if(Files.exists(file)) json.decodeFromString(StoredTelegram.serializer(),Files.readString(file)) else StoredTelegram()
+    private var value=try {
+        if(Files.exists(file)) {
+            require(Files.size(file)<=16384)
+            json.decodeFromString(StoredTelegram.serializer(),Files.readString(file))
+        } else StoredTelegram()
+    } catch(_:Exception) {
+        org.slf4j.LoggerFactory.getLogger("TelegramSettings").warn("Telegram settings unavailable; notifications disabled")
+        StoredTelegram()
+    }
     private var lastTest=0L
     private fun encrypt(token:String):String {
         val nonce=ByteArray(12).also(random::nextBytes)

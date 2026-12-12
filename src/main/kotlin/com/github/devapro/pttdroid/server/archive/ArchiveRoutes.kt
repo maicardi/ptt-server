@@ -23,8 +23,10 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-private const val TRUST = "ptt_archive_trust"
-private const val SESSION = "ptt_archive_session"
+private const val TRUST = "ptt_admin_trust"
+private const val LEGACY_TRUST = "ptt_archive_trust"
+private const val SESSION = "ptt_admin_session"
+private const val LEGACY_SESSION = "ptt_archive_session"
 private const val IDLE = 3_600_000L
 private const val TRUST_AGE = 34_560_000
 private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -117,7 +119,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
     val auth=ArchiveAuth(config,authDb)
     suspend fun ApplicationCall.principal(touch: Boolean=false): ArchiveBrowser? {
         protect()
-        val b=withContext(Dispatchers.IO) { auth.session(request.cookies[TRUST],request.cookies[SESSION],touch) }
+        val b=withContext(Dispatchers.IO) { auth.session((request.cookies[TRUST] ?: request.cookies[LEGACY_TRUST]),(request.cookies[SESSION] ?: request.cookies[LEGACY_SESSION]),touch) }
         if(b==null) respond(HttpStatusCode.Unauthorized)
         return b
     }
@@ -167,8 +169,8 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         get("/status") {
             call.protect()
             val status=withContext(Dispatchers.IO) {
-                val trust=call.request.cookies[TRUST]
-                Status(auth.trusted(trust)!=null,auth.session(trust,call.request.cookies[SESSION],false)!=null)
+                val trust=(call.request.cookies[TRUST] ?: call.request.cookies[LEGACY_TRUST])
+                Status(auth.trusted(trust)!=null,auth.session(trust,(call.request.cookies[SESSION] ?: call.request.cookies[LEGACY_SESSION]),false)!=null)
             }
             call.respond(status)
         }
@@ -176,13 +178,13 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             call.protect()
             if(!call.mutationAllowed()) { call.respond(HttpStatusCode.Forbidden); return@post }
             val req=try { call.body<Login>() } catch(_: Exception) { call.respond(HttpStatusCode.BadRequest); return@post }
-            val trust=call.request.cookies[TRUST]
+            val trust=(call.request.cookies[TRUST] ?: call.request.cookies[LEGACY_TRUST])
             val known=withContext(Dispatchers.IO) { auth.trusted(trust)!=null }
             if(!store.verifyArchiveLogin(req.token,known,req.pin)) { call.respond(HttpStatusCode.Forbidden); return@post }
             val pair=withContext(Dispatchers.IO) { auth.open(trust,req.name,!known) }
             if(pair==null) { call.respond(HttpStatusCode.Conflict); return@post }
-            call.response.cookies.append(Cookie(TRUST,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
-            call.response.cookies.append(Cookie(SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
+            call.response.cookies.append(Cookie(LEGACY_TRUST,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
+            call.response.cookies.append(Cookie(LEGACY_SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
             call.cookie(TRUST,pair.first,TRUST_AGE)
             call.cookie(SESSION,pair.second)
             call.respond(HttpStatusCode.NoContent)
@@ -190,9 +192,9 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
         post("/logout") {
             call.protect()
             if(!call.mutationAllowed()) { call.respond(HttpStatusCode.Forbidden); return@post }
-            withContext(Dispatchers.IO) { auth.logout(call.request.cookies[SESSION]) }
+            withContext(Dispatchers.IO) { auth.logout((call.request.cookies[SESSION] ?: call.request.cookies[LEGACY_SESSION])) }
             call.cookie(SESSION,"",0)
-            call.response.cookies.append(Cookie(SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
+            call.response.cookies.append(Cookie(LEGACY_SESSION,"",maxAge=0,path="/archive",secure=true,httpOnly=true))
             call.respond(HttpStatusCode.NoContent)
         }
         post("/touch") {
