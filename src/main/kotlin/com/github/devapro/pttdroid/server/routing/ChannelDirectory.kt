@@ -114,6 +114,16 @@ internal class ChannelDirectory(private val config: ServerConfig, private val re
         null
     }
 
+    /** A super-admin-issued invitation delegates access to this exact policy revision.
+     * A PIN or enabled-state change invalidates every earlier guest grant. */
+    internal suspend fun admitGuest(id: Int, epoch: Long?, join: suspend () -> Unit): String? = lock.withLock {
+        val row = entry(id)
+        if (!row.enabled) return@withLock "channel_disabled"
+        if (epoch == null || row.accessEpoch != epoch) return@withLock "unauthorized"
+        join()
+        null
+    }
+
     suspend fun update(change: ChannelUpdate): ChannelCatalog? = lock.withLock {
         if (change.revision != data.revision) return@withLock null
         require(change.channels.size <= config.maxChannel)
