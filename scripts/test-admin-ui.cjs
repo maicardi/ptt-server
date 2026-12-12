@@ -1,0 +1,103 @@
+const assert=require("node:assert/strict");
+const http=require("node:http");
+const fs=require("node:fs");
+const path=require("node:path");
+const {chromium}=require("playwright");
+
+(async()=>{
+ const tenant={id:"family",name:"Famiglia",maxDevices:50,memberInvites:false,suspended:false};
+ const devices=[
+  {id:"1",name:"Marco",role:"ADMIN",mayInvite:false,mayMultiRx:true},
+  {id:"2",name:"Marco",role:"ADMIN",mayInvite:false,mayMultiRx:true,description:{platform:"Linux",manufacturer:"Intel(R) Client Systems",model:"NUC11PHI7"}},
+  {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
+ ];
+ let guests=[],calls=[],failRx=false;
+ const prefix="/admin/api/tenants/family";
+ const root=path.resolve(__dirname,"../src/main/resources");
+ const server=http.createServer(async(req,res)=>{
+  const url=new URL(req.url,"http://localhost"),p=url.pathname;
+  const json=(data,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(data))};
+  const empty=(status=204)=>{res.writeHead(status);res.end()};
+  if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
+  if(p==="/admin/api/overview")return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,telegram:{enabled:false,configured:false,chatId:"",events:[]}});
+  if(p===prefix+"/channels")return json({revision:0,channels:[{id:1,name:"Family",enabled:true,protected:false},{id:2,name:"Disabled",enabled:false,protected:false}]});
+  if(p===prefix+"/devices")return json(devices);
+  if(p===prefix+"/invites")return json([]);
+  if(p===prefix+"/audit")return json([]);
+  if(p===prefix+"/guests"&&req.method==="GET")return json(guests);
+  if(p===prefix+"/guests"&&req.method==="POST"){let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const invite={...v,id:"guest-1",expiresAt:Date.now()+3600000};guests=[invite];return json({invite,token:"a".repeat(43)})}
+  if(p===prefix+"/guests/guest-1"&&req.method==="DELETE"){guests=[];return empty()}
+  if(p.startsWith(prefix+"/devices/")&&req.method==="PUT"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const d=devices.find(x=>p.includes("/devices/"+x.id+"/"));
+   if(p.endsWith("/role"))Object.assign(d,v);
+   if(p.endsWith("/multirx")){if(failRx)return empty(409);d.mayMultiRx=v.allowed}
+   return empty()
+  }
+  if(p==="/archive/api/browsers")return json({current:"browser-1",browsers:[{id:"browser-1",name:"Desktop",lastAccess:Date.now()}]});
+  if(p==="/archive/api/audit")return json([{at:Date.now(),action:"login",browser:"browser-1"}]);
+  const name=p==="/admin/"?"/admin/index.html":p;
+  if(!/^\/(admin|archive)\/[a-z.]+$/.test(name))return empty(404);
+  try{const data=fs.readFileSync(path.join(root,name));res.writeHead(200,{"Content-Type":name.endsWith(".js")?"application/javascript":name.endsWith(".css")?"text/css":"text/html","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"});res.end(data)}catch{return empty(404)}
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ let browser;
+ try{
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:1280,height:900},locale:"it-IT"});
+  const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+  page.on("dialog",d=>d.accept());
+  await page.goto("http://127.0.0.1:"+server.address().port+"/admin/");
+  await page.locator('[data-panel="tenants"]').click();
+  const rows=page.locator(".device-table tbody tr");
+  await rows.nth(2).waitFor();
+  assert.equal(await rows.count(),3);
+  assert.equal(await page.locator(".device-table thead th").count(),5);
+  for(const col of ["role","mayInvite","multirx","actions"]){
+   const left=await rows.locator('td[data-col="'+col+'"]').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().left));
+   assert.ok(left.every(x=>Math.abs(x-left[0])<1),col+" is not aligned");
+  }
+  const first=rows.first(),save=first.locator('[data-tip="saveDevice"]');
+  assert.equal(await first.locator("button").count(),3);
+  assert.equal(await save.getAttribute("title"),"Salva modifiche");
+  assert.equal(await first.locator('[data-tip="disconnectDevice"]').getAttribute("aria-label"),"Disconnetti dispositivo");
+  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("title"),"Revoca accesso");
+  assert.ok(await save.isDisabled());
+  assert.ok(await first.locator('td[data-col="mayInvite"] input').isDisabled());
+  await first.locator('td[data-col="role"] select').selectOption("MEMBER");
+  await first.locator('td[data-col="multirx"] input').uncheck();
+  await rows.nth(2).locator('td[data-col="role"] select').selectOption("ADMIN");
+  failRx=true;await save.click();await page.locator("#notice").filter({hasText:"Salvataggio parziale"}).waitFor();
+  assert.equal(calls.filter(c=>c.p.endsWith("/role")).length,1);
+  assert.ok(await save.isEnabled());
+  failRx=false;await save.click();await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.equal(calls.filter(c=>c.p.endsWith("/role")).length,1);
+  assert.ok(await save.isDisabled());
+  assert.equal(await rows.nth(2).locator('td[data-col="role"] select').inputValue(),"ADMIN");
+  await page.locator("#guestName").fill("Visitor");
+  await page.locator("#guestKind").selectOption("DIRECT");
+  await page.locator("#guestTarget").selectOption("Marco");
+  await page.locator("#guestHours").selectOption("24");
+  await page.locator("#guestForm button").click();
+  await page.locator("#newGuest").waitFor();
+  assert.ok((await page.locator("#guestLink").inputValue()).endsWith("/guest/#"+"a".repeat(43)));
+  assert.equal(await page.locator(".guest-table tbody tr").count(),1);
+  assert.deepEqual(calls.find(c=>c.p===prefix+"/guests").v,{name:"Visitor",kind:"DIRECT",destination:"Marco",hours:24});
+  await page.locator("#lang").selectOption("en");
+  assert.equal(await save.getAttribute("title"),"Save changes");
+  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("aria-label"),"Revoke access");
+  await page.locator(".guest-table [data-tip=revokeGuest]").click();
+  await page.locator("#guestRows").filter({hasText:"No items"}).waitFor();
+  assert.ok(await page.locator("#newGuest").isHidden());
+  for(const width of [768,390,320]){
+   await page.setViewportSize({width,height:844});
+   const size=await page.evaluate(()=>({w:document.documentElement.clientWidth,s:document.documentElement.scrollWidth}));
+   assert.ok(size.s<=size.w+1,"horizontal overflow at "+width+": "+JSON.stringify(size));
+  }
+  assert.ok(await page.locator(".device-table .mobile-caption").first().isVisible());
+  await page.locator('[data-panel="security"]').click();
+  await page.locator(".browser-table tbody tr").waitFor();
+  assert.equal(await page.locator(".browser-table [data-tip=renameBrowser]").getAttribute("title"),"Save browser name");
+  assert.deepEqual(errors,[]);
+  console.log("Admin browser regression passed (desktop, tablet, mobile, language, device save and guest lifecycle).");
+ }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
+})().catch(err=>{console.error(err);process.exitCode=1});
