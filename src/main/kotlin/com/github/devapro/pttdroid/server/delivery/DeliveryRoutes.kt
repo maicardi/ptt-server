@@ -18,7 +18,8 @@ import java.security.MessageDigest
 import java.util.UUID
 
 @Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean,
-    val presenceKnown:Boolean,val mobileOnline:Boolean=false,val desktopOnline:Boolean=false,val recentlyOffline:Boolean=false)
+    val presenceKnown:Boolean,val mobileOnline:Boolean=false,val desktopOnline:Boolean=false,val recentlyOffline:Boolean=false,
+    val dndState:String?=null,val dndSinceMs:Long?=null,val directUnheardCount:Int?=null)
 @Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
@@ -76,17 +77,41 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             // whether a session belonging to another device exists.
             call.respond(HttpStatusCode.NoContent)
         } }
+        // The authenticated device reports only its own state. Legacy clients omit this.
+        post("/presence/dnd") { call.deliveryChecked {
+            val active=when(call.request.headers["X-PTT-DND"]) {
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException()
+            }
+            authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->
+                liveHub.reportDnd(call.tenant(),actor,active,System.currentTimeMillis())
+            }
+            call.respond(HttpStatusCode.NoContent)
+        } }
         get("/contacts") { call.deliveryChecked {
             val contacts = withContext(Dispatchers.IO) {
                 authority.deliveryAuthorized(call.token(),call.tenant()) { actor,devices ->
                     val now=System.currentTimeMillis()
                     val (directOnline,directRecent)=liveHub.presence(call.tenant(),now)
                     val recent=store.recentPresence(call.tenant(),now-RecipientPolicy.DEFAULT_GRACE_MS)
+                    val unheard=store.directUnheard(call.tenant(),now)
                     devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
                         val online=group.filter { it.listening || it.id in directOnline }
+                        val reports=online.map { liveHub.dndReport(call.tenant(),it.id,now) }
+                        val active=reports.filterNotNull().filter { it.active }
+                        val dnd=when {
+                            online.isEmpty() || reports.all { it==null } -> "UNKNOWN"
+                            active.isNotEmpty() && reports.any { it?.active==false } -> "PARTIAL"
+                            reports.any { it==null } -> "UNKNOWN"
+                            active.size==online.size -> "ON"
+                            else -> "OFF"
+                        }
                         DirectContact(group.first().nickname,group.any { it.deviceClass==DeviceClass.MOBILE },group.any { it.deviceClass==DeviceClass.DESKTOP },
                             presenceKnown=true,mobileOnline=online.any { it.deviceClass==DeviceClass.MOBILE },desktopOnline=online.any { it.deviceClass==DeviceClass.DESKTOP },
-                            recentlyOffline=online.isEmpty() && group.any { it.id in recent || it.id in directRecent })
+                            recentlyOffline=online.isEmpty() && group.any { it.id in recent || it.id in directRecent },
+                            dndState=dnd,dndSinceMs=active.mapNotNull { it.since }.minOrNull(),
+                            directUnheardCount=group.flatMap { unheard[it.id].orEmpty() }.toSet().size)
                     }.sortedWith(compareBy<DirectContact>({ if(it.mobileOnline || it.desktopOnline) 0 else if(it.recentlyOffline) 1 else 2 },{RecipientPolicy.normalize(it.nickname)}))
                 }
             }

@@ -389,6 +389,24 @@ internal class DeliveryStore(
             } else null }
         }
 
+    /** Unheard direct messages only, deduplicated across device-class slots for each contact.
+     * A message already listened to on any class is no longer waiting for that person.
+     * Device counts retain the separate delivery/playback obligations. */
+    @Synchronized fun directUnheard(tenant:String,now:Long):Map<String,Set<String>> =
+        db.prepareStatement("""SELECT c.device,m.id FROM messages m JOIN slots s ON s.message=m.id
+            JOIN candidates c ON c.message=s.message AND c.slot=s.slot
+            WHERE m.tenant=? AND m.kind='DIRECT' AND m.expires>? AND s.listened_at IS NULL
+            AND (s.delivered_by=c.device OR (s.delivered_by IS NULL AND m.pcm IS NOT NULL))
+            AND NOT EXISTS(SELECT 1 FROM slots a WHERE a.message=m.id AND a.listened_at IS NOT NULL)
+            """).use { q ->
+            q.setString(1,tenant);q.setLong(2,now)
+            q.executeQuery().use { rows ->
+                val result=mutableMapOf<String,MutableSet<String>>()
+                while(rows.next()) result.getOrPut(rows.getString(1)){mutableSetOf()}.add(rows.getString(2))
+                result
+            }
+        }
+
     /** Recent group-radio activity for authorized contact-list presentation only. */
     @Synchronized fun recentPresence(tenant:String,since:Long):Map<String,Long> =
         db.prepareStatement("SELECT device,max(last_seen) FROM group_presence WHERE tenant=? AND last_seen>=? GROUP BY device").use { q ->

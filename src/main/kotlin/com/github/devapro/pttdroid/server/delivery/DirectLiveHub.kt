@@ -29,6 +29,19 @@ internal class DirectLiveHub {
     internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0)
     private val peers=mutableMapOf<Pair<String,String>,Peer>()
     private val recentlySeen=mutableMapOf<Pair<String,String>,Long>()
+    internal data class DndReport(val active:Boolean,val since:Long?,val updated:Long)
+    private val dndReports=mutableMapOf<Pair<String,String>,DndReport>()
+    @Synchronized fun reportDnd(tenant:String,device:String,active:Boolean,now:Long) {
+        dndReports.entries.removeAll { now-it.value.updated>90_000 }
+        val key=tenant to device
+        val old=dndReports[key]
+        val since=if(!active) null else if(old?.active==true) old.since ?: now else now
+        dndReports[key]=DndReport(active,since,now)
+        if(dndReports.size>10000) dndReports.minByOrNull { it.value.updated }?.key?.let { dndReports.remove(it) }
+    }
+    @Synchronized fun dndReport(tenant:String,device:String,now:Long):DndReport? =
+        dndReports[tenant to device]?.takeIf { now-it.updated<=60_000 }
+
     @Synchronized fun presence(tenant:String,now:Long):Pair<Set<String>,Map<String,Long>> {
         recentlySeen.entries.removeAll { now-it.value>RecipientPolicy.DEFAULT_GRACE_MS }
         return peers.keys.filter { it.first==tenant }.map { it.second }.toSet() to

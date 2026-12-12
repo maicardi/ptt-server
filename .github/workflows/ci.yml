@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3']
+    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability']
     tags: ['v*']
   pull_request:
     branches: [main]
