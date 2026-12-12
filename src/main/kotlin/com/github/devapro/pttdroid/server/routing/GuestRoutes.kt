@@ -45,8 +45,8 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
     get("/guest/api/status") {
         call.guestHeaders()
         try {
-            val (invite, protected) = authority.guestStatus(call.request.headers[GUEST_HEADER].orEmpty())
-            call.respond(GuestStatus(invite, protected, directEnabled, config.archiveEnabled && config.archiveUsersInformed))
+            val (invite, requiresPin) = authority.guestStatus(call.request.headers[GUEST_HEADER].orEmpty())
+            call.respond(GuestStatus(invite, requiresPin, directEnabled, config.archiveEnabled && config.archiveUsersInformed))
         } catch (_: TenantDenied) { call.respond(HttpStatusCode.Forbidden) }
     }
     webSocket("/guest/channel") {
