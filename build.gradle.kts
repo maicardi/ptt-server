@@ -5,7 +5,16 @@ plugins {
 }
 
 group = "com.github.devapro.pttdroid.server"
-version = "1.0-SNAPSHOT"
+version = "2.3.4"
+
+val buildRevision = providers.environmentVariable("GITHUB_SHA").orElse("unknown")
+tasks.processResources {
+    inputs.property("serverVersion", project.version.toString())
+    inputs.property("buildRevision", buildRevision)
+    filesMatching("server-build.properties") {
+        expand("version" to project.version.toString(), "revision" to buildRevision.get())
+    }
+}
 
 repositories {
     mavenCentral()
