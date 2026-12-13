@@ -2,3 +2,5 @@
 .brand-icon{display:block;flex:0 0 48px;width:48px;height:48px}
 
 [hidden]{display:none!important}.radio-controls{display:flex;justify-content:center;gap:2rem;margin:1.75rem 0 1rem}.radio-controls button{min-width:5rem;min-height:44px}.radio-controls button[aria-pressed=true]{background:#e8bc31;color:#2b2100;border-color:#e8bc31}#code{width:100%;text-transform:uppercase;letter-spacing:.18em;font:inherit;padding:.8rem;margin:.5rem 0}#forget{margin-top:1rem}
+
+#accountControls{display:grid;gap:.7rem;text-align:left}#accountControls select,#channelPin{width:100%;padding:.55rem;font:inherit}#accountExtras{margin-top:1.5rem;text-align:left}#accountExtras h3{margin:1rem 0 .4rem}#devices>div,#history>div{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.65rem 0;border-bottom:1px solid #ffffff25}#pairCode{display:block;font:700 1.4rem monospace;letter-spacing:.18em;margin:.6rem 0}
