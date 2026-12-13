@@ -38,10 +38,10 @@ const {chromium}=require("playwright");
    }finally{encoder.close()}
    const size=parts.reduce((n,p)=>n+p.length,0),payload=new Uint8Array(size);
    let pos=0;for(const p of parts){payload.set(p,pos);pos+=p.length}
-   let frames=0;const decoder=new GuestOpus.Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000},()=>{failure=true});
+   let frames=0,energy=0,peak=0,n=0;const decoder=new GuestOpus.Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;for(const value of pcm){energy+=value*value;peak=Math.max(peak,Math.abs(value));n++}},()=>{failure=true});
    try{for(const p of GuestOpus.packets(payload))decoder.push(p);await decoder.finish()}finally{decoder.close()}
    let truncated=false;try{[...GuestOpus.packets(payload.slice(0,-1))]}catch{truncated=true}
-   return {supported,fallback,size,frames,packets:parts.length,failure,truncated};
+   return {supported,fallback,size,frames,packets:parts.length,failure,truncated,rms:n?Math.sqrt(energy/n):0,peak};
   });
   assert.equal(result.fallback,false);
   // Chromium is the reference browser for this release. A fallback-only result here is
@@ -50,6 +50,7 @@ const {chromium}=require("playwright");
   assert.equal(result.failure,false);
   assert.ok(result.packets===25||result.packets===26,JSON.stringify(result));
   assert.equal(result.frames,result.packets*1920);
+  assert.ok(result.rms>0.01&&result.peak>0.02,"Opus roundtrip lost audible signal: "+JSON.stringify(result));
   assert.ok(result.size<8000);
   assert.equal(result.truncated,true);
   console.log("Guest WebCodecs Opus roundtrip:",JSON.stringify(result));
