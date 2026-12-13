@@ -46,15 +46,18 @@ class TenantRoutesTest {
                 }
                 assertEquals(200, tenant.status.value)
                 val id = ProtocolJson.decodeFromString<TenantInfo>(tenant.bodyAsText()).id
-                val invite = c.post("/api/v3/tenants/$id/invites") {
+                assertEquals(410,c.post("/api/v3/tenants/$id/invites").status.value)
+                assertEquals(410,c.post("/api/v3/activate").status.value)
+                val invite = c.post("/api/v4/tenants/$id/users/invite") {
                     header(TOKEN_HEADER, superToken); header("X-PTT-Admin-Session", admin)
-                    contentType(ContentType.Application.Json); setBody("""{"role":"MEMBER"}""")
+                    contentType(ContentType.Application.Json); setBody("""{"name":"Friend","role":"MEMBER"}""")
                 }
                 assertEquals(200, invite.status.value)
-                val code = ProtocolJson.decodeFromString<IssuedInvite>(invite.bodyAsText()).code
-                val activation = c.post("/api/v3/activate") {
+                val code = ProtocolJson.decodeFromString<IssuedUserInvite>(invite.bodyAsText()).invite.code
+                assertEquals(8,code.length)
+                val activation = c.post("/api/v4/activate") {
                     contentType(ContentType.Application.Json)
-                    setBody("""{"code":"$code","name":"Friend","pin":"123456"}""")
+                    setBody("""{"code":"$code"}""")
                 }
                 assertEquals(200, activation.status.value)
                 val token = ProtocolJson.decodeFromString<ActivatedDevice>(activation.bodyAsText()).token
