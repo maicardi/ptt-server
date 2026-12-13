@@ -430,7 +430,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val now = clock()
         val active = data.userInvites.filter { it.expiresAt > now }
         if (active.size >= 500 || active.count { it.userId == user.id } >= 3) throw TenantConflict()
-        val (code, digest) = activationCodes.issue(active.map { it.codeHash }.toSet())
+        val (code, digest) = activationCodes.issue(active.map { it.codeHash }.toSet() + data.guests.filter { it.active(now) }.mapNotNull { it.activationHash })
         val invite = UserActivationInvite(UUID.randomUUID().toString(), user.id, digest, now + ActivationCodes.VALIDITY_MS, issuer, tenantId)
         return invite to IssuedInvite(invite.id, code, invite.expiresAt)
     }
@@ -708,7 +708,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
             channelId=channel,channelName=if(direct) "" else space(message.tenantId).directory.archiveName(channel),deviceId=message.senderId,senderName=message.senderName.orEmpty(),codec="pcm16le",kind=message.kind.name,recipient=if(direct) message.destination else null)
     }
 
-    suspend fun issueGuest(token: String, session: String, id: String, name: String, kind: GuestDestination, destination: String, hours: Long): IssuedGuestInvite = lock.withLock {
+    suspend fun issueGuest(token: String, session: String, id: String, name: String, kind: GuestDestination, destination: String, hours: Long, shortCode: Boolean = false): IssuedGuestInvite = lock.withLock {
         val a = admin(token, session, id)
         require(name.trim().length in 1..32 && name.none { it.isISOControl() })
         val target = destination.trim()
@@ -729,11 +729,38 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val now = clock()
         val active = data.guests.filter { it.active(now) }
         if (active.count { it.tenantId == id } >= 100) throw TenantConflict()
-        val raw = secret()
+        val expiry = GuestDuration.expiry(now, hours)
+        val short = if (shortCode) activationCodes.issue(data.userInvites.filter { it.expiresAt > now }.map { it.codeHash }.toSet() + active.mapNotNull { it.activationHash }) else null
+        val raw = short?.first ?: secret()
         val targets = if (kind == GuestDestination.DIRECT) data.devices.filter { it.name.trim().equals(target, ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } }.map { it.id }.toSet() else emptySet()
-        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, GuestDuration.expiry(now, hours), hash(raw), targets, if (kind == GuestDestination.CHANNEL) space(id).directory.deliveryEpoch(target.toInt()) else null)
+        val guest = GuestInvite(UUID.randomUUID().toString(), id, name.trim(), kind, target, if (shortCode) now + ActivationCodes.VALIDITY_MS else expiry,
+            if (shortCode) "" else hash(raw), targets, if (kind == GuestDestination.CHANNEL) space(id).directory.deliveryEpoch(target.toInt()) else null,
+            short?.second, hours.takeIf { shortCode }, a.takeUnless { it == "super" })
         mutate(data.copy(guests = active + guest), a, id, "guest_create")
         IssuedGuestInvite(guest.info(), raw)
+    }
+
+    suspend fun activateGuest(raw: String, origin: String): IssuedGuestInvite = lock.withLock {
+        val now = clock()
+        activationThrottle.check(origin, now)
+        val digest = ActivationCodes.normalize(raw)?.let { activationCodes.digest(it) }
+        val g = digest?.let { h -> data.guests.firstOrNull { it.active(now) && it.activationHash != null && secretEquals(it.activationHash, h) } }
+        if (g == null) {
+            activationThrottle.failure(origin, now)
+            throw TenantDenied()
+        }
+        if (tenant(g.tenantId).suspended) throw TenantDenied()
+        g.issuerDeviceId?.let { if (membership(it, g.tenantId).role != TenantRole.ADMIN) throw TenantDenied() }
+        val credential = secret()
+        val next = g.copy(expiresAt = GuestDuration.expiry(now, checkNotNull(g.durationHours)),
+            tokenHash = hash(credential), activationHash = null)
+        if (g.kind == GuestDestination.CHANNEL) {
+            val channel = g.destination.toInt()
+            if (space(g.tenantId).directory.catalog().channels.none { it.id == channel && it.enabled } ||
+                space(g.tenantId).directory.deliveryEpoch(channel) != g.channelEpoch) throw TenantDenied()
+        } else if (!directGuestValid(next)) throw TenantDenied()
+        mutate(data.copy(guests = data.guests.map { if (it.id == g.id) next else it }), g.id, g.tenantId, "guest_activate")
+        IssuedGuestInvite(next.info(), credential)
     }
 
     suspend fun guests(token: String, session: String, id: String): List<GuestInviteInfo> = lock.withLock {
@@ -751,7 +778,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     private fun guestLocked(raw: String): GuestInvite {
         if (raw.length != 43) throw TenantDenied()
         val h = hash(raw)
-        val g = data.guests.firstOrNull { it.active(clock()) && secretEquals(it.tokenHash, h) } ?: throw TenantDenied()
+        val g = data.guests.firstOrNull { !it.pending && it.active(clock()) && secretEquals(it.tokenHash, h) } ?: throw TenantDenied()
         if (tenant(g.tenantId).suspended) throw TenantDenied()
         return g
     }
@@ -783,7 +810,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
 
     private fun directGuestValid(g: GuestInvite): Boolean =
-        g.kind == GuestDestination.DIRECT && g.active(clock()) &&
+        g.kind == GuestDestination.DIRECT && !g.pending && g.active(clock()) &&
         data.devices.none { it.name.trim().equals(g.name, ignoreCase = true) && it.memberships.any { m -> m.tenantId == g.tenantId } } &&
         data.devices.any { it.id in g.targetDeviceIds && it.memberships.any { m -> m.tenantId == g.tenantId } && it.name.trim().equals(g.destination, ignoreCase = true) }
 
