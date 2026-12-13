@@ -113,22 +113,34 @@ const {chromium} = require("playwright");
                 try{const packet=JSON.parse(frame.payload);if(packet.type==="start")transmittedId=packet.id}catch{}
             });
         });
+        const sentIds=[];
+        await alice.locator("#micSettings summary").click();
+        assert.ok(await alice.locator("#forcePcm").isChecked(),"PCM must be the safe browser default");
+        for(const codec of ["pcm16le","opus"]){
+        transmittedId=null;
+        await alice.locator("#forcePcm").setChecked(codec==="pcm16le");
         await connect(alice);
-        await alice.locator("#toggle").click();
+        assert.equal(await alice.evaluate(()=>directCodec),codec,"wrong negotiated direct codec");
+        if(await alice.locator("#toggle").getAttribute("aria-pressed")!=="true")await alice.locator("#toggle").click();
         await alice.locator("#ptt").click();await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
-        await sleep(850);assert.ok(await alice.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"direct PTT captured silence");await alice.locator("#ptt").click();
+        await sleep(850);
+        const capture=await alice.evaluate(()=>({...micStats,rms:Math.sqrt(micStats.energy/Math.max(1,micStats.samples))}));
+        assert.ok(capture.peak>0.02&&capture.frames>0&&capture.rms>0.01,"direct PTT captured silence: "+JSON.stringify({codec,capture}));
+        await alice.locator("#ptt").click();
         const sent=transmittedId;
         assert.match(sent||"",/^[0-9a-f-]{36}$/,"direct start frame did not carry a message ID");
-        const senderDevice=profile.devices.find(d=>d.current).id;
+        const senderProfile=await request("/api/v4/me","GET",undefined,{"X-PTT-Token":firstToken});
+        const senderDevice=senderProfile.devices.find(d=>d.current).id;
         let outgoing=null, journal=[];
         for(let i=0;i<100;i++){
-            journal=await alice.evaluate(async device=>(await WTAccount.list(device)).map(({id,kind,direction,sent,recipientId,sha256,audio})=>({id,kind,direction,sent,recipientId,sha256,bytes:audio?.byteLength})),senderDevice);
+            journal=await alice.evaluate(async device=>(await WTAccount.list(device)).map(({id,kind,direction,sent,recipientId,sha256,audio,codec})=>({id,kind,direction,sent,recipientId,sha256,codec,bytes:audio?.byteLength})),senderDevice);
             outgoing=journal.find(r=>r.id===sent&&r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent===true);
             if(outgoing)break;
             await sleep(200);
         }
         assert.ok(outgoing,"direct message not durably accepted: "+JSON.stringify({sent,journal}));
         assert.equal(outgoing.recipientId,second.userId);
+        assert.equal(outgoing.codec,codec);
         assert.ok(outgoing.bytes>0,"empty recorded audio");
         const sentStatus=await request("/api/v3/tenants/family/delivery/sent/"+sent,"GET",undefined,{"X-PTT-Token":firstToken});
         assert.ok(sentStatus.slots.some(s=>s.slot==="DESKTOP"&&s.deliveredAt==null),"offline slot missing or prematurely acknowledged: "+JSON.stringify(sentStatus));
@@ -137,18 +149,32 @@ const {chromium} = require("playwright");
         const pendingDirect=pending.find(r=>r.id===sent&&r.kind==="DIRECT");
         const audioResponse=await fetch(origin+"/api/v3/tenants/family/delivery/messages/"+sent+"/"+encodeURIComponent(pendingDirect.slot)+"/audio",{headers:{"X-PTT-Token":bobToken}});
         assert.equal(audioResponse.status,200);
-        const pcm=Buffer.from(await audioResponse.arrayBuffer());let energy=0;
-        for(let i=0;i+1<pcm.length;i+=2){const n=pcm.readInt16LE(i)/32768;energy+=n*n}
-        assert.ok(Math.sqrt(energy/(pcm.length/2))>0.01,"server-decoded transmitted audio is silent");
+        const pcm=Buffer.from(await audioResponse.arrayBuffer());let energy=0,peak=0;
+        assert.equal(pcm.length,pendingDirect.bytes,"server PCM byte count mismatch");
+        assert.equal(crypto.createHash("sha256").update(pcm).digest("hex"),pendingDirect.sha256,"server PCM digest mismatch");
+        assert.equal(pcm.length%1280,0,"invalid PCM framing");
+        for(let i=0;i+1<pcm.length;i+=2){const n=pcm.readInt16LE(i)/32768;energy+=n*n;peak=Math.max(peak,Math.abs(n))}
+        const rms=Math.sqrt(energy/(pcm.length/2));
+        console.log("Direct audio signal:",JSON.stringify({codec,capture,rms,peak,bytes:pcm.length,outgoingBytes:outgoing.bytes}));
+        assert.ok(rms>0.01,"server-decoded transmitted audio is silent: "+JSON.stringify({codec,capture,rms,peak,bytes:pcm.length}));
+        sentIds.push(sent);
         await alice.locator("#connect").click();
+        }
         bob=await bobContext.newPage();bob.on("pageerror",e=>errors.push(String(e)));
         await bob.goto(origin+"/guest/");await bob.locator("#identity").filter({hasText:"Browser Bob"}).waitFor();
         await bob.waitForFunction(()=>document.querySelector("#target").options.length>0);
         await connect(bob);
         await bob.waitForFunction(()=>document.querySelector("#history").textContent.includes("↓"),{},{timeout:20000});
-        await bob.locator("#history > div").filter({hasText:"↓"}).first().getByRole("button").click();
+        const incoming=bob.locator("#history > div").filter({hasText:"↓"});
+        await incoming.nth(1).waitFor({timeout:20000});
         const bobProfile=await request("/api/v4/me","GET",undefined,{"X-PTT-Token":bobToken});
         const bobDevice=bobProfile.devices.find(d=>d.current).id;
+        for(const sent of sentIds.slice().reverse()){
+        await bob.evaluate(async ({device,id})=>{
+            const row=(await WTAccount.list(device)).find(r=>r.id===id&&r.direction==="IN"&&r.kind==="DIRECT");
+            if(!row)throw Error("Missing incoming row "+id);
+            await playHistory(row);
+        },{device:bobDevice,id:sent});
         let received=null;
         for(let i=0;i<100;i++){
             received=await bob.evaluate(async ({device,id})=>{
@@ -161,6 +187,7 @@ const {chromium} = require("playwright");
         assert.ok(received?.read===true,"direct message not marked listened: "+JSON.stringify(received));
         const finalStatus=await request("/api/v3/tenants/family/delivery/sent/"+sent,"GET",undefined,{"X-PTT-Token":firstToken});
         assert.ok(finalStatus.slots.some(s=>s.deliveredBy===bobDevice&&s.listenedAt!=null),"recipient did not confirm delivery and playback");
+        }
         await bob.locator("#connect").click();
 
         const visitor=await newPage();await activate(visitor,guest.token);
