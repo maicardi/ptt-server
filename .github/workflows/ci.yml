@@ -170,8 +170,10 @@ jobs:
             docker tag "ptt-server:$GITHUB_SHA" "$image:v2.3.3-rc1"
             docker push "$image:v2.3.3-rc1"
           elif [ "$GITHUB_REF" = "refs/heads/feature/v2.4.3-web-opus" ]; then
-            docker tag "ptt-server:$GITHUB_SHA" "$image:v2.4.3-rc1"
-            docker push "$image:v2.4.3-rc1"
+            docker tag "ptt-server:$GITHUB_SHA" "$image:v2.4.3"
+            docker push "$image:v2.4.3"
+            docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
+            docker push "$image:latest"
           elif [ "$GITHUB_REF" = "refs/heads/feature/v2.4.2-invitations" ]; then
             docker tag "ptt-server:$GITHUB_SHA" "$image:v2.4.2"
             docker push "$image:v2.4.2"
