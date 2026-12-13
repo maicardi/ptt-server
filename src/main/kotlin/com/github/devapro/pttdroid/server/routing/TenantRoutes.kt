@@ -12,7 +12,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationStopped
 import kotlinx.coroutines.*
-import io.ktor.server.request.receiveText
+import io.ktor.server.request.*
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.*
@@ -26,6 +26,9 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable private data class CreateTenantRequest(val name: String)
 @Serializable private data class ConfigureTenantRequest(val name: String, val maxDevices: Int, val memberInvites: Boolean, val suspended: Boolean)
 @Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
+@Serializable internal data class UserCreateRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true)
+@Serializable internal data class UserConfigureRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true, val suspended: Boolean = false)
+@Serializable private data class UserActivationRequest(val code: String)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
 @Serializable private data class OwnRadioRequest(val name: String, val deviceToken: String? = null) {
     override fun toString() = "OwnRadioRequest(credentials=<redacted>)"
@@ -71,6 +74,44 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     guestRoutes(relay, store, delivery != null)
     if (delivery != null) guestDirectRoutes(relay, store, delivery, directHub)
     get("/health") { call.respond(ApiHealth()) }
+    route("/api/v4") {
+        post("/activate") {
+            call.checked {
+                val r = call.body<UserActivationRequest>()
+                call.respond(store.activateUser(r.code, call.request.local.remoteHost))
+            }
+        }
+        get("/me") { call.checked { call.respond(store.myUser(call.token())) } }
+        post("/me/devices/invite") { call.checked { call.respond(store.pairDevice(call.token())) } }
+        delete("/me/devices/{deviceId}") {
+            call.checked {
+                store.revokeOwnDevice(call.token(), call.parameters["deviceId"].orEmpty())
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        post("/tenants/{tenantId}/users/invite") {
+            call.checked {
+                call.respond(store.inviteNamedUser(call.token(), call.adminSession(), call.id(), call.body<CreateTenantRequest>().name))
+            }
+        }
+        get("/super/users") { call.checked { call.respond(store.allUsers(call.token(), call.adminSession())) } }
+        post("/super/users") {
+            call.checked {
+                val r = call.body<UserCreateRequest>()
+                call.respond(store.createUser(call.token(), call.adminSession(), r.name, r.memberships, r.maxDevices, r.selfPair))
+            }
+        }
+        put("/super/users/{userId}") {
+            call.checked {
+                val r = call.body<UserConfigureRequest>()
+                call.respond(store.configureUser(call.token(), call.adminSession(), call.parameters["userId"].orEmpty(),
+                    r.name, r.memberships, r.maxDevices, r.selfPair, r.suspended))
+            }
+        }
+        post("/super/users/{userId}/invite") {
+            call.checked { call.respond(store.recoverUser(call.token(), call.adminSession(), call.parameters["userId"].orEmpty())) }
+        }
+    }
     route("/api/v3") {
         post("/activate") {
             call.checked {
