@@ -73,7 +73,7 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
             authority.admit(hello.token, tenantId, id, pin, session, joined)
         }, leave = { id, sessionId -> authority.leave(tenantId, id, sessionId) },
             guestChannel = channel, guestName = profile.user.name, guestPin = hello.pin,
-            guestProtocol = if (hello.opus) 2 else 1)
+            guestProtocol = if (hello.opus) 2 else 1, browserRadio = directEnabled)
     }
     webSocket("/guest/channel") {
         val hello = readGuestHello()
