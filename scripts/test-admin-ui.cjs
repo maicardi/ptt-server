@@ -12,6 +12,11 @@ const {chromium}=require("playwright");
   {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
  ];
  let guests=[],calls=[],failRx=false,overviewGate=null;
+ let accounts=[
+  {user:{id:"target",name:"Marco",memberships:[{tenantId:"family",role:"ADMIN",mayMultiRx:true}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"2",description:devices[1].description},{id:"web",description:{platform:"Web"}}]},
+  {user:{id:"source-a",name:"Marco",legacy:true,memberships:[{tenantId:"family",role:"MEMBER"}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"1"}]},
+  {user:{id:"source-b",name:"A34",legacy:true,memberships:[{tenantId:"family",role:"ADMIN"}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"phone",description:{platform:"Android",model:"SM-A346B"}}]}
+ ];
  let catalog={revision:0,channels:Array.from({length:20},(_,i)=>({id:i+1,name:i===0?"Family":i===2?"Protected":"Old",enabled:i===0||i===2,protected:i===2}))};
  const prefix="/admin/api/tenants/family";
  const root=path.resolve(__dirname,"../src/main/resources");
@@ -21,6 +26,16 @@ const {chromium}=require("playwright");
   const empty=(status=204)=>{res.writeHead(status);res.end()};
   if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
   if(p==="/admin/api/overview"){if(overviewGate)await overviewGate;return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.6",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});}
+  if(p==="/admin/api/users"&&req.method==="GET")return json(accounts);
+  if(p==="/admin/api/users/target/merge-configured"&&req.method==="POST"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});
+   const target=accounts.find(a=>a.user.id==="target"),sources=accounts.filter(a=>v.sourceIds.includes(a.user.id));
+   const radios=[...target.devices,...sources.flatMap(a=>a.devices)];
+   if(v.maxDevices!==null&&radios.length>v.maxDevices)return json({reason:"device_limit"},409);
+   const {sourceIds,...fields}=v;
+   const merged={user:{...target.user,...fields,legacy:false},devices:radios};
+   accounts=[merged,...accounts.filter(a=>a.user.id!=="target"&&!v.sourceIds.includes(a.user.id))];return json(merged)
+  }
   if(p===prefix+"/channels"&&req.method==="GET")return json(catalog);
   if(p===prefix+"/channels"&&req.method==="PUT"){
    let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);
@@ -65,6 +80,25 @@ const {chromium}=require("playwright");
   assert.equal(await logo.getAttribute("title"),"Torna alla dashboard");
   assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"),"/admin/icon.svg");
   await page.waitForFunction(()=>document.querySelector("#dashboardHome img").naturalWidth>0);
+  await page.locator('[data-panel="users"]').click();
+  const userRows=page.locator(".user-table tbody tr");await userRows.nth(2).waitFor();
+  assert.ok(await page.locator("#userForm").isHidden());
+  await page.locator("#userSearch").fill("A34");assert.equal(await userRows.count(),1);
+  await page.locator("#userSearch").fill("");await page.locator("#userLegacyOnly").check();assert.equal(await userRows.count(),2);
+  await page.locator("#userLegacyOnly").uncheck();assert.equal(await userRows.count(),3);
+  const targetRow=userRows.filter({hasText:"2/3"});await targetRow.getByRole("button",{name:"Accorpa",exact:true}).click();
+  await page.locator("#mergeDialog").waitFor();
+  await page.locator('#mergeSources input[value="source-a"]').check();
+  await page.locator('#mergeSources input[value="source-b"]').check();
+  await page.locator("#mergeConfirm").check();assert.ok(await page.locator("#mergeSubmit").isDisabled());
+  await page.locator("#mergeMax").fill("5");assert.ok(await page.locator("#mergeSubmit").isDisabled());
+  await page.locator("#mergeConfirm").check();assert.ok(await page.locator("#mergeSubmit").isEnabled());
+  await page.locator("#mergeSubmit").click();await page.locator("#mergeDialog").waitFor({state:"hidden"});
+  await page.locator(".user-table tbody tr").filter({hasText:"4/5"}).waitFor();
+  assert.equal(await userRows.count(),1);
+  const merged=calls.find(c=>c.p.endsWith("/merge-configured")).v;
+  assert.deepEqual(new Set(merged.sourceIds),new Set(["source-a","source-b"]));
+  assert.equal(merged.maxDevices,5);assert.equal(merged.memberships[0].role,"ADMIN");
   await page.locator('[data-panel="tenants"]').click();
   await page.locator(".device-table tbody tr").first().waitFor();
   await logo.click();
