@@ -605,6 +605,47 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         info(next)
     }
 
+    /** Super administrator explicitly chooses the resulting memberships. This is
+     * an intentional permission change, never an implicit union of privileges.
+     * Existing radio credentials, IDs and historical delivery candidates survive.
+     */
+    suspend fun mergeConfiguredUsers(token: String, session: String, targetId: String, request: UserMergeRequest): UserInfo = lock.withLock {
+        val a = superAdmin(token, session)
+        require(request.sourceIds.isNotEmpty() && request.sourceIds.size <= 1000)
+        require(targetId !in request.sourceIds && request.sourceIds.distinct().size == request.sourceIds.size)
+        require(request.maxDevices == null || request.maxDevices in 1..1000)
+        val clean = checkedUserName(request.name)
+        validateMemberships(request.memberships)
+        val accountIds = (request.sourceIds + targetId).toSet()
+        val accounts = data.users.filter { it.id in accountIds }
+        if (accounts.size != accountIds.size) throw UserMergeConflict("accounts_changed")
+        val target = accounts.first { it.id == targetId }
+        val radios = accounts.flatMap { devicesFor(it) }.distinctBy { it.id }
+        val ids = radios.map { it.id }.toSet()
+        if (request.maxDevices != null && radios.size > request.maxDevices) throw UserMergeConflict("device_limit")
+        val tenantIds = request.memberships.map { it.tenantId }.toSet()
+        if (data.users.any { it.id !in accountIds && it.name.equals(clean, ignoreCase = true) &&
+                it.memberships.any { m -> m.tenantId in tenantIds } }) throw UserMergeConflict("name_conflict")
+        if (data.guests.any { it.active(clock()) && it.tenantId in tenantIds && it.name.equals(clean, ignoreCase = true) })
+            throw UserMergeConflict("name_conflict")
+        for (m in request.memberships) {
+            val t = tenant(m.tenantId)
+            val outside = data.devices.count { it.id !in ids && it.memberships.any { row -> row.tenantId == t.id } }
+            if (outside + radios.size > t.maxDevices) throw UserMergeConflict("tenant_capacity")
+        }
+        val next = target.copy(name = clean, memberships = request.memberships, maxDevices = request.maxDevices,
+            selfPair = request.selfPair, suspended = request.suspended, legacy = false)
+        mutate(data.copy(
+            users = data.users.filterNot { it.id in request.sourceIds }.map { if (it.id == targetId) next else it },
+            devices = data.devices.map { if (it.id in ids) it.copy(userId = targetId, name = clean, memberships = next.memberships) else it },
+            userInvites = data.userInvites.filterNot { it.userId in accountIds || it.issuerDeviceId in ids },
+            invites = data.invites.filterNot { it.issuedBy in ids }
+        ), a, "", "user_merge")
+        elevated.entries.removeIf { it.value.actor in ids }
+        for (radio in radios) for (m in radio.memberships) revokeLive(m.tenantId, radio.id)
+        info(next)
+    }
+
     suspend fun revokeUserDevice(token: String, session: String, userId: String, deviceId: String) = lock.withLock {
         val a = superAdmin(token, session)
         val u = data.users.firstOrNull { it.id == userId } ?: throw TenantDenied()
