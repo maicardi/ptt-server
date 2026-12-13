@@ -44,6 +44,11 @@ internal data class UserActivationInvite(
 @Serializable
 internal data class IssuedUserInvite(val userId: String, val invite: IssuedInvite)
 
+@Serializable
+internal data class BrowserActivation(val kind: String, val token: String, val deviceId: String? = null) {
+    override fun toString() = "BrowserActivation(kind=$kind, token=<redacted>)"
+}
+
 /** Short human-entered credentials are not device credentials. Use a server-keyed
  * verifier, so disclosure of tenants.json alone does not permit offline guesses.
  * The key is stable across restarts as long as the configured bootstrap key is.
