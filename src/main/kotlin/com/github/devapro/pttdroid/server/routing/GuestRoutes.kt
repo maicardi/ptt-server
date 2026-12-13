@@ -57,6 +57,24 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
             call.respond(GuestStatus(invite, requiresPin, directEnabled, config.archiveEnabled && config.archiveUsersInformed))
         } catch (_: TenantDenied) { call.respond(HttpStatusCode.Forbidden) }
     }
+    // Browser WebSocket cannot send arbitrary HTTP headers. The credential is
+    // sent only in the first encrypted frame, never in the request URL.
+    webSocket("/web/channel/{tenantId}/{channelId}") {
+        val hello = readGuestHello()
+        val tenantId = call.parameters["tenantId"].orEmpty()
+        val channel = call.parameters["channelId"]?.toIntOrNull()
+        val profile = hello?.let { try { authority.myUser(it.token) } catch (_: TenantDenied) { null } }
+        if (hello == null || profile == null || channel == null ||
+            profile.user.memberships.none { it.tenantId == tenantId }) {
+            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied"))
+            return@webSocket
+        }
+        relaySocket(config, admit = { id, pin, session, joined ->
+            authority.admit(hello.token, tenantId, id, pin, session, joined)
+        }, leave = { id, sessionId -> authority.leave(tenantId, id, sessionId) },
+            guestChannel = channel, guestName = profile.user.name, guestPin = hello.pin,
+            guestProtocol = if (hello.opus) 2 else 1)
+    }
     webSocket("/guest/channel") {
         val hello = readGuestHello()
         val g = hello?.let { try { authority.guestScope(it.token) } catch (_: TenantDenied) { null } }
