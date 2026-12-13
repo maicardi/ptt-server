@@ -34,11 +34,11 @@ const GuestOpus=(()=>{
         }
         push(buffer){
             if(this.flushing||this.failed||this.codec.encodeQueueSize>16||buffer.byteLength!==1280)throw Error("Opus encoder unavailable");
-            const v=new DataView(buffer),pcm=new Int16Array(1920);
+            const v=new DataView(buffer),pcm=new Float32Array(1920);
             // The worklet produces 16 kHz. WebCodecs implementations commonly require 48 kHz.
-            for(let i=0;i<640;i++){const a=v.getInt16(i*2,true),b=i<639?v.getInt16(i*2+2,true):a;
-                pcm[i*3]=a;pcm[i*3+1]=Math.round((2*a+b)/3);pcm[i*3+2]=Math.round((a+2*b)/3)}
-            const data=new AudioData({format:"s16",sampleRate:48000,numberOfFrames:1920,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
+            for(let i=0;i<640;i++){const a=v.getInt16(i*2,true)/32768,b=i<639?v.getInt16(i*2+2,true)/32768:a;
+                pcm[i*3]=a;pcm[i*3+1]=(2*a+b)/3;pcm[i*3+2]=(a+2*b)/3}
+            const data=new AudioData({format:"f32-planar",sampleRate:48000,numberOfFrames:1920,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
             this.count++;try{this.codec.encode(data)}finally{data.close()}
         }
         async finish(){this.flushing=true;await this.codec.flush();if(this.failed||this.emitted<this.count||this.emitted>this.count+(this.count>0?1:0))throw Error("Incomplete Opus encoding")}
@@ -69,12 +69,13 @@ const GuestOpus=(()=>{
             const es=await AudioEncoder.isConfigSupported(encoderConfig),ds=await AudioDecoder.isConfigSupported(decoderConfig);diagnostic({es,ds});if(!es.supported||!ds.supported)return false;
             const output=[];let failed=false;
             enc=new Encoder(p=>{output.push(p);diagnostic({packet:p.length,toc:p[0]})},e=>{failed=true;diagnostic(String(e))});
-            for(let i=0;i<3;i++)enc.push(new ArrayBuffer(1280));
+            // A silent round trip cannot distinguish a working codec from a muted one.
+            for(let i=0;i<12;i++){const buffer=new ArrayBuffer(1280),v=new DataView(buffer);for(let j=0;j<640;j++)v.setInt16(j*2,Math.round(6000*Math.sin((i*640+j)*2*Math.PI*440/16000)),true);enc.push(buffer)}
             await enc.finish();
-            let frames=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;diagnostic({frames:pcm.length,rate})},e=>{failed=true;diagnostic(String(e))});
+            let frames=0,energy=0,peak=0,n=0;dec=new Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;for(const value of pcm){energy+=value*value;peak=Math.max(peak,Math.abs(value));n++}diagnostic({frames:pcm.length,rate})},e=>{failed=true;diagnostic(String(e))});
             for(const p of output)dec.push(p);
             await dec.finish();
-            return !failed&&output.length>=3&&output.length<=4&&Math.abs(frames-output.length*1920)<=1
+            const rms=n?Math.sqrt(energy/n):0;diagnostic({rms,peak});return !failed&&output.length>=12&&output.length<=13&&Math.abs(frames-output.length*1920)<=1&&rms>0.01&&peak>0.02
         }catch(e){diagnostic(String(e));return false}finally{enc?.close();dec?.close()}
     }
     return {Encoder,Decoder,frame,packets,probe,check}
