@@ -36,7 +36,7 @@ private const val ADMIN_MS = 900_000L
 @Serializable internal enum class TenantRole { MEMBER, ADMIN }
 @Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
 @Serializable internal data class DeviceDescription(val platform: String, val manufacturer: String = "", val model: String = "")
-@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>, val description: DeviceDescription? = null)
+@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>, val description: DeviceDescription? = null, val userId: String? = null)
 @Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false, val description: DeviceDescription? = null)
 @Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
 @Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean, val issuedBy: String = "super")
@@ -52,6 +52,8 @@ private const val ADMIN_MS = 900_000L
     val audit: List<AuditEntry> = emptyList(),
     val superPinVerifier: String,
     val guests: List<GuestInvite> = emptyList(),
+    val users: List<UserRecord> = emptyList(),
+    val userInvites: List<UserActivationInvite> = emptyList(),
 )
 internal class TenantDenied : IllegalStateException()
 internal class TenantConflict : IllegalStateException()
@@ -72,6 +74,8 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         notePresence { it.presenceHeartbeat(live.keys.toList(),clock()) }
     }
     private val random = SecureRandom()
+    private val activationCodes = ActivationCodes(config.superAdminToken)
+    private val activationThrottle = ActivationThrottle()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val root = Path.of(config.tenantDataDir).toAbsolutePath()
     private val file = root.resolve("tenants.json")
@@ -104,6 +108,13 @@ internal class TenantStore(private val config: ServerConfig, private val archive
             }
             TenantData(superPinVerifier = verifier(config.adminPassword)).also { persist(it) }
         }
+        // Preserve existing device IDs, tokens, names and permissions. Never merge by nickname.
+        val migrated = synchronizeLegacy(data)
+        if (migrated != data) {
+            val backup = root.resolve("tenants.pre-v2.4.0.json")
+            if (!Files.exists(backup)) Files.copy(file, backup)
+            persist(migrated)
+        }
         require(data.tenants.size in 1..MAX_TENANTS && data.tenants.count { it.id == FAMILY_TENANT } == 1)
         require(data.tenants.map { it.id }.distinct().size == data.tenants.size)
         require(data.tenants.all { it.id == FAMILY_TENANT || runCatching { UUID.fromString(it.id).toString() == it.id }.getOrDefault(false) })
@@ -133,21 +144,55 @@ internal class TenantStore(private val config: ServerConfig, private val archive
             Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { Files.deleteIfExists(tmp) }
     }
-    private fun persist(next: TenantData) { atomicWrite(file, json.encodeToString(TenantData.serializer(), next)); data = next }
+    private fun synchronizeLegacy(next: TenantData): TenantData {
+        val radios = next.devices.filter { it.userId == null }
+        val legacy = next.users.filter { it.legacy }.associateBy { it.id }
+        val active = radios.map { d ->
+            (legacy[d.id] ?: UserRecord(d.id, d.name, d.memberships, legacy = true))
+                .copy(name = d.name, memberships = d.memberships)
+        }
+        val retired = legacy.values.filter { u -> radios.none { it.id == u.id } }
+            .map { it.copy(memberships = emptyList()) }
+        return next.copy(users = next.users.filterNot { it.legacy } + active + retired)
+    }
+    private fun persist(next: TenantData) {
+        val synchronized = synchronizeLegacy(next)
+        atomicWrite(file, json.encodeToString(TenantData.serializer(), synchronized))
+        data = synchronized
+    }
+    private fun userFor(device: DeviceRecord): UserRecord =
+        data.users.firstOrNull { it.id == (device.userId ?: device.id) } ?: throw TenantDenied()
+    private fun devicesFor(user: UserRecord) = data.devices.filter { (it.userId ?: it.id) == user.id }
+    private fun info(user: UserRecord, current: String? = null) =
+        UserInfo(user, devicesFor(user).map { UserDeviceInfo(it.id, it.description, it.id == current) })
+    private fun updateUser(next: UserRecord): TenantData {
+        val members = devicesFor(next).map { it.id }.toSet()
+        return data.copy(users = data.users.map { if (it.id == next.id) next else it },
+            devices = data.devices.map { if (it.id in members) it.copy(name = next.name, memberships = next.memberships) else it })
+    }
+    private fun changeMemberships(device: DeviceRecord, memberships: List<Membership>): TenantData {
+        val u = userFor(device)
+        if (u.legacy) return data.copy(devices = data.devices.map { if (it.id == device.id) it.copy(memberships = memberships) else it })
+        return updateUser(u.copy(memberships = memberships))
+    }
     private fun mutate(next: TenantData, actor: String, tenant: String, action: String) =
         persist(next.copy(audit = (next.audit + AuditEntry(clock(), actor, tenant, action)).takeLast(2000)))
     private fun actor(token: String): String {
         if (token.length !in 32..128) throw TenantDenied()
         val h = hash(token)
         if (secretEquals(h, superHash)) return "super"
-        return data.devices.firstOrNull { secretEquals(it.tokenHash, h) }?.id ?: throw TenantDenied()
+        val d = data.devices.firstOrNull { secretEquals(it.tokenHash, h) } ?: throw TenantDenied()
+        if (userFor(d).suspended) throw TenantDenied()
+        return d.id
     }
     private fun tenant(id: String) = data.tenants.firstOrNull { it.id == id } ?: throw TenantDenied()
     private fun membership(actor: String, id: String): Membership {
         val t = tenant(id)
         if (t.suspended) throw TenantDenied()
         if (actor == "super") return Membership(id, TenantRole.ADMIN, true, true)
-        return data.devices.firstOrNull { it.id == actor }?.memberships?.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
+        val d = data.devices.firstOrNull { it.id == actor } ?: throw TenantDenied()
+        if (userFor(d).suspended) throw TenantDenied()
+        return d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
     }
     private fun elevation(token: String, session: String): String {
         val id = actor(token)
@@ -300,7 +345,9 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         tenant(id)
         require(id != FAMILY_TENANT)
         mutate(data.copy(tenants = data.tenants.filterNot { it.id == id },
-            devices = data.devices.map { it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) }.filter { it.memberships.isNotEmpty() },
+            devices = data.devices.map { it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) }.filter { it.userId != null || it.memberships.isNotEmpty() },
+            users = data.users.map { it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) },
+            userInvites = data.userInvites.filterNot { it.issuerTenantId == id },
             invites = data.invites.filterNot { it.tenantId == id }, guests = data.guests.filterNot { it.tenantId == id }), a, id, "tenant_delete")
         revokeLive(id, null)
         spaces.remove(id)
@@ -352,8 +399,12 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
         val issued = existingToken ?: secret()
         val d = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(issued), if (pin.isEmpty()) "" else verifier(pin), emptyList())
-        val next = d.copy(memberships = d.memberships + Membership(t.id, i.role, i.mayInvite))
-        mutate(data.copy(devices = data.devices.filterNot { it.id == d.id } + next, invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
+        val memberships = d.memberships + Membership(t.id, i.role, i.mayInvite)
+        val count = if (existing == null) 1 else devicesFor(userFor(existing)).size
+        if (data.devices.count { row -> row.memberships.any { it.tenantId == t.id } } + count > t.maxDevices) throw TenantConflict()
+        val updated = if (existing == null) data.copy(devices = data.devices + d.copy(memberships = memberships))
+            else changeMemberships(existing, memberships)
+        mutate(updated.copy(invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
         ActivatedDevice(d.id, issued)
     }
     /** Direct enrollment of the administrator's own radio. Never use the bootstrap token as a radio token.
@@ -375,15 +426,19 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (data.devices.count { d -> d.memberships.any { it.tenantId == id } } >= t.maxDevices) throw TenantConflict()
         val radioToken = existingToken ?: secret()
         val device = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(radioToken), "", emptyList())
-        val next = device.copy(memberships = device.memberships + Membership(id, TenantRole.MEMBER))
-        mutate(data.copy(devices = data.devices.filterNot { it.id == device.id } + next), admin, id, "super_enroll_own_radio")
+        val memberships = device.memberships + Membership(id, TenantRole.MEMBER)
+        val count = if (existing == null) 1 else devicesFor(userFor(existing)).size
+        if (data.devices.count { row -> row.memberships.any { it.tenantId == id } } + count > t.maxDevices) throw TenantConflict()
+        val updated = if (existing == null) data.copy(devices = data.devices + device.copy(memberships = memberships))
+            else changeMemberships(existing, memberships)
+        mutate(updated, admin, id, "super_enroll_own_radio")
         ActivatedDevice(device.id, radioToken)
     }
     /** Self-reported display metadata, not used as identity or authorization. */
     suspend fun describeDevice(token: String, description: DeviceDescription) = lock.withLock {
         val id = actor(token)
         if (id == "super") throw TenantDenied()
-        require(description.platform in setOf("Android", "Linux", "Windows", "macOS", "iOS", "Desktop"))
+        require(description.platform in setOf("Android", "Linux", "Windows", "macOS", "iOS", "Desktop", "Web"))
         fun clean(value: String): String {
             require(value.length <= 96 && value.none { it.isISOControl() })
             return value.trim()
@@ -403,8 +458,9 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val t = tenant(id)
         require(!mayInvite || (id != FAMILY_TENANT && t.memberInvites))
         val d = data.devices.firstOrNull { it.id == device && it.memberships.any { m -> m.tenantId == id } } ?: throw TenantDenied()
-        mutate(data.copy(devices = data.devices.map { if (it.id == d.id) it.copy(memberships = it.memberships.map { m -> if (m.tenantId == id) m.copy(role = role, mayInvite = mayInvite) else m }) else it }), a, id, "role_change")
-        elevated.entries.removeIf { it.value.actor == device }
+        val affected = devicesFor(userFor(d)).map { it.id }.toSet()
+        mutate(changeMemberships(d, d.memberships.map { m -> if (m.tenantId == id) m.copy(role = role, mayInvite = mayInvite) else m }), a, id, "role_change")
+        elevated.entries.removeIf { it.value.actor in affected }
     }
     suspend fun setMemberInvite(token: String, session: String, id: String, device: String, allowed: Boolean) = lock.withLock {
         val a = admin(token, session, id)
@@ -413,17 +469,19 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
         val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
         if (m.role != TenantRole.MEMBER) throw TenantDenied()
-        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.map { row -> if (row.tenantId == id) row.copy(mayInvite = allowed) else row }) else it },
-            invites = if (allowed) data.invites else data.invites.filterNot { it.tenantId == id && it.issuedBy == device }), a, id, "member_invite_permission")
-        elevated.entries.removeIf { it.value.actor == device }
+        val affected = devicesFor(userFor(d)).map { it.id }.toSet()
+        mutate(changeMemberships(d, d.memberships.map { row -> if (row.tenantId == id) row.copy(mayInvite = allowed) else row }).copy(
+            invites = if (allowed) data.invites else data.invites.filterNot { it.tenantId == id && it.issuedBy in affected }), a, id, "member_invite_permission")
+        elevated.entries.removeIf { it.value.actor in affected }
     }
     suspend fun setMultiRx(token: String, session: String, id: String, device: String, allowed: Boolean) = lock.withLock {
         val a = admin(token, session, id)
         val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
         val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
         if (a != "super" && m.role == TenantRole.ADMIN) throw TenantDenied()
-        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.map { row -> if (row.tenantId == id) row.copy(mayMultiRx = allowed) else row }) else it }), a, id, "member_multirx_permission")
-        if (!allowed) revokeLive(id, device, true)
+        val affected = devicesFor(userFor(d)).map { it.id }
+        mutate(changeMemberships(d, d.memberships.map { row -> if (row.tenantId == id) row.copy(mayMultiRx = allowed) else row }), a, id, "member_multirx_permission")
+        if (!allowed) for (radio in affected) revokeLive(id, radio, true)
     }
     suspend fun disconnect(token: String, session: String, id: String, device: String) = lock.withLock {
         val a = admin(token, session, id)
@@ -437,10 +495,16 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val d = data.devices.firstOrNull { it.id == device } ?: throw TenantDenied()
         val m = d.memberships.firstOrNull { it.tenantId == id } ?: throw TenantDenied()
         if (a != "super" && (m.role == TenantRole.ADMIN || id == FAMILY_TENANT)) throw TenantDenied()
-        mutate(data.copy(devices = data.devices.map { if (it.id == device) it.copy(memberships = it.memberships.filterNot { m -> m.tenantId == id }) else it }.filter { it.memberships.isNotEmpty() }, invites = data.invites.filterNot { it.tenantId == id && it.issuedBy == device }), a, id, "member_revoke")
-        elevated.entries.removeIf { it.value.actor == device }
-        if (data.devices.none { it.id == device }) attempts.remove(device)
-        revokeLive(id, device)
+        val affected = devicesFor(userFor(d)).map { it.id }.toSet()
+        val updated = changeMemberships(d, d.memberships.filterNot { it.tenantId == id })
+        mutate(updated.copy(devices = updated.devices.filter { it.userId != null || it.memberships.isNotEmpty() },
+            invites = data.invites.filterNot { it.tenantId == id && it.issuedBy in affected },
+            userInvites = data.userInvites.filterNot { it.issuerTenantId == id && it.issuerDeviceId in affected }), a, id, "member_revoke")
+        elevated.entries.removeIf { it.value.actor in affected }
+        for (radio in affected) {
+            if (data.devices.none { it.id == radio }) attempts.remove(radio)
+            revokeLive(id, radio)
+        }
     }
     private suspend fun revokeLive(id: String, device: String?, receiveOnly: Boolean = false) = withContext(NonCancellable) {
         // Withdraw even recently disconnected subscriptions on revocation/admin disconnect.
@@ -471,10 +535,10 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
 
     private fun radioDevicesLocked(id: String): List<RadioDevice> =
-        data.devices.filter { d -> d.memberships.any { it.tenantId == id } }.map { d ->
+        data.devices.filter { d -> !userFor(d).suspended && d.memberships.any { it.tenantId == id } }.map { d ->
             val kind = when (d.description?.platform) {
                 "Android", "iOS" -> DeviceClass.MOBILE
-                "Linux", "Windows", "macOS", "Desktop" -> DeviceClass.DESKTOP
+                "Linux", "Windows", "macOS", "Desktop", "Web" -> DeviceClass.DESKTOP
                 else -> null
             }
             RadioDevice(d.id, d.name, kind, clock(), live.values.any { it.device == d.id && it.tenant == id })
