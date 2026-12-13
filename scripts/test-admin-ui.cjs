@@ -37,7 +37,7 @@ const {chromium}=require("playwright");
   if(p===prefix+"/invites")return json([]);
   if(p===prefix+"/audit")return json([]);
   if(p===prefix+"/guests"&&req.method==="GET")return json(guests);
-  if(p===prefix+"/guests"&&req.method==="POST"){let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const invite={...v,id:"guest-1",expiresAt:Date.now()+3600000};guests=[invite];return json({invite,token:"a".repeat(43)})}
+  if(p===prefix+"/guest-invites"&&req.method==="POST"){let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const invite={...v,id:"guest-1",expiresAt:Date.now()+86400000,pending:true,durationHours:v.hours};guests=[invite];return json({invite,token:"ABCD2345"})}
   if(p===prefix+"/guests/guest-1"&&req.method==="DELETE"){guests=[];return empty()}
   if(p.startsWith(prefix+"/devices/")&&req.method==="PUT"){
    let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const d=devices.find(x=>p.includes("/devices/"+x.id+"/"));
@@ -134,9 +134,9 @@ const {chromium}=require("playwright");
   await page.locator("#guestHours").selectOption("24");
   await page.locator("#guestForm button").click();
   await page.locator("#newGuest").waitFor();
-  assert.ok((await page.locator("#guestLink").inputValue()).endsWith("/guest/#"+"a".repeat(43)));
+  assert.ok((await page.locator("#guestLink").inputValue()).endsWith("/guest/#ABCD2345"));
   assert.equal(await page.locator(".guest-table tbody tr").count(),1);
-  assert.deepEqual(calls.find(c=>c.p===prefix+"/guests").v,{name:"Visitor",kind:"DIRECT",destination:"Marco",hours:24});
+  assert.deepEqual(calls.find(c=>c.p===prefix+"/guest-invites").v,{name:"Visitor",kind:"DIRECT",destination:"Marco",hours:24});
   await page.locator("#lang").selectOption("en");
   assert.equal(await save.getAttribute("title"),"Save changes");
   assert.equal(await logo.getAttribute("aria-label"),"Back to dashboard");
