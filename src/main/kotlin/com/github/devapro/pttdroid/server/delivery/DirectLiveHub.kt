@@ -4,6 +4,7 @@ import com.github.devapro.pttdroid.server.ServerConfig
 import com.github.devapro.pttdroid.server.routing.TenantDenied
 import com.github.devapro.pttdroid.server.routing.TenantStore
 import com.github.devapro.pttdroid.server.routing.TOKEN_HEADER
+import com.github.devapro.pttdroid.server.routing.readGuestHello
 import io.ktor.server.routing.Route
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.*
@@ -125,17 +126,26 @@ internal class DirectLiveHub {
     }
 }
 
-internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,store:DeliveryStore,hub:DirectLiveHub) {
+internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,store:DeliveryStore,hub:DirectLiveHub,browser:Boolean=false) {
     val json=Json { ignoreUnknownKeys=true;encodeDefaults=true }
-    webSocket("/live") {
+    webSocket(if(browser) "/web/direct/{tenantId}" else "/live") {
         val tenant=call.parameters["tenantId"].orEmpty()
-        val token=call.request.headers[TOKEN_HEADER].orEmpty()
-        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,call.request.headers[DELIVERY_OPUS_HEADER]=="1")} }
+        val hello = if (browser) readGuestHello() else null
+        if (browser && hello == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied")); return@webSocket }
+        val token=hello?.token ?: call.request.headers[TOKEN_HEADER].orEmpty()
+        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,hello?.opus ?: (call.request.headers[DELIVERY_OPUS_HEADER]=="1"))} }
         catch(_:TenantDenied){close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied"));return@webSocket}
         val writer=launch {
             try {
                 for(p in peer.queue) outgoing.send(Frame.Text(json.encodeToString(DirectLivePacket.serializer(),p)))
             } finally { this@webSocket.coroutineContext[Job]?.cancel() }
+        }
+        val guard = launch {
+            while (isActive) {
+                delay(500L)
+                try { authority.deliveryAuthorized(token,tenant) { _,_ -> Unit } }
+                catch (_: TenantDenied) { this@webSocket.coroutineContext[Job]?.cancel(); break }
+            }
         }
         try {
             peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC))
@@ -174,6 +184,6 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
             }
         } catch(e:CancellationException){throw e}
         catch(_:Exception){ /* Local sender outbox remains authoritative on any failure. */ }
-        finally { hub.detach(peer);writer.cancel() }
+        finally { hub.detach(peer);writer.cancel();guard.cancel() }
     }
 }
