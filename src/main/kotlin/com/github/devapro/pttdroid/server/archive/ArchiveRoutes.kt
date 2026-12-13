@@ -144,6 +144,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 result
             }
         } catch(_:TenantDenied) { respond(HttpStatusCode.Forbidden);null }
+        catch(e:UserMergeConflict) { respond(HttpStatusCode.Conflict,mapOf("reason" to e.reason));null }
         catch(_:TenantConflict) { respond(HttpStatusCode.Conflict);null }
         catch(_:SerializationException) { respond(HttpStatusCode.BadRequest);null }
         catch(_:IllegalArgumentException) { respond(HttpStatusCode.BadRequest);null }
@@ -190,6 +191,13 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 val r=call.body<UserConfigureRequest>()
                 store.configureUser(token,session,id,r.name,r.memberships,r.maxDevices,r.selfPair,r.suspended)
             } ?: return@put
+            call.respond(result)
+        }
+        post("/users/{userId}/merge-configured") {
+            val target=call.parameters["userId"].orEmpty()
+            val result=call.webAccess("user_merge",target) { token,session ->
+                store.mergeConfiguredUsers(token,session,target,call.body<UserMergeRequest>())
+            } ?: return@post
             call.respond(result)
         }
         post("/users/{userId}/merge") {
