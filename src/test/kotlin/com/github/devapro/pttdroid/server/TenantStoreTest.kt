@@ -135,7 +135,9 @@ class TenantStoreTest {
             val lease = restarted.elevate(superToken, pin).token
             assertEquals(description, restarted.devices(superToken, lease, FAMILY_TENANT).first { it.id == phone.deviceId }.description)
             restarted.revoke(superToken, lease, FAMILY_TENANT, phone.deviceId)
-            assertFailsWith<TenantDenied> { restarted.describeDevice(phone.token, description) }
+            restarted.describeDevice(phone.token, description)
+            assertTrue(restarted.list(phone.token).isEmpty())
+            assertEquals(phone.deviceId,restarted.myUser(phone.token).devices.single().id)
         } finally { root.toFile().deleteRecursively() }
     }
     @Test fun directSuperAdminRadioEnrollment() = runBlocking<Unit> {
