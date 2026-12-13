@@ -173,6 +173,30 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
 
     val telegram=com.github.devapro.pttdroid.server.admin.TelegramSettings(java.nio.file.Path.of(config.tenantDataDir),config.superAdminToken)
     route("/admin/api") {
+        get("/users") {
+            val result=call.webAccess { token,session -> store.allUsers(token,session) } ?: return@get
+            call.respond(result)
+        }
+        post("/users") {
+            val result=call.webAccess("user_create") { token,session ->
+                val r=call.body<UserCreateRequest>()
+                store.createUser(token,session,r.name,r.memberships,r.maxDevices,r.selfPair)
+            } ?: return@post
+            call.respond(result)
+        }
+        put("/users/{userId}") {
+            val id=call.parameters["userId"].orEmpty()
+            val result=call.webAccess("user_configure",id) { token,session ->
+                val r=call.body<UserConfigureRequest>()
+                store.configureUser(token,session,id,r.name,r.memberships,r.maxDevices,r.selfPair,r.suspended)
+            } ?: return@put
+            call.respond(result)
+        }
+        post("/users/{userId}/invite") {
+            val id=call.parameters["userId"].orEmpty()
+            val result=call.webAccess("user_recover",id) { token,session -> store.recoverUser(token,session,id) } ?: return@post
+            call.respond(result)
+        }
         post("/tenants") {
             val result=call.webAccess("tenant_create") { token,session -> store.create(token,session,call.body<Rename>().name) } ?: return@post
             call.respond(result)
