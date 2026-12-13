@@ -1,7 +1,7 @@
 "use strict";
 // Radio audio and authenticated API responses are deliberately never cached.
-const CACHE="wt-web-shell-v240-dev1";
-const ASSETS=new Set(["/guest/","/guest/app.js","/guest/audio.js","/guest/opus.js","/guest/style.css","/guest/icon.svg","/guest/manifest.webmanifest"]);
+const CACHE="wt-web-shell-v240-dev2";
+const ASSETS=new Set(["/guest/","/guest/app.js","/guest/account.js","/guest/audio.js","/guest/opus.js","/guest/style.css","/guest/icon.svg","/guest/manifest.webmanifest"]);
 self.addEventListener("install",event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener("activate",event=>event.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith("wt-web-shell-")&&key!==CACHE)await caches.delete(key);await self.clients.claim()})()));
 self.addEventListener("fetch",event=>{
