@@ -37,7 +37,7 @@ class WebAdminTest {
                 val overview=client.get("/admin/api/overview"){header(HttpHeaders.Cookie,cookies)}
                 assertEquals(200,overview.status.value)
                 val build=kotlinx.serialization.json.Json.decodeFromString<com.github.devapro.pttdroid.server.admin.AdminOverview>(overview.bodyAsText()).build
-                assertEquals("2.4.3-rc1",build.version)
+                assertEquals("2.4.3",build.version)
                 assertEquals(System.getenv("GITHUB_SHA") ?: "unknown",build.revision)
                 assertEquals(200,client.get("/archive/api/policy"){header(HttpHeaders.Cookie,cookies)}.status.value)
                 assertEquals(401,client.get("/admin/api/tenants/family/devices").status.value)
