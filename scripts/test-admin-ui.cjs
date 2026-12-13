@@ -11,7 +11,7 @@ const {chromium}=require("playwright");
   {id:"2",name:"Marco",role:"ADMIN",mayInvite:false,mayMultiRx:true,description:{platform:"Linux",manufacturer:"Intel(R) Client Systems",model:"NUC11PHI7"}},
   {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
  ];
- let guests=[],calls=[],failRx=false,overviewGate=null;
+ let guests=[],calls=[],failRx=false,overviewGate=null,invites=[];
  let accounts=[
   {user:{id:"target",name:"Marco",memberships:[{tenantId:"family",role:"ADMIN",mayMultiRx:true}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"2",description:devices[1].description},{id:"web",description:{platform:"Web"}}]},
   {user:{id:"source-a",name:"Marco",legacy:true,memberships:[{tenantId:"family",role:"MEMBER"}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"1"}]},
@@ -27,6 +27,23 @@ const {chromium}=require("playwright");
   if(p==="/archive/api/status")return json({authenticated:true,trusted:true});
   if(p==="/admin/api/overview"){if(overviewGate)await overviewGate;return json({tenants:[tenant],archiveEnabled:true,deliveryEnabled:true,build:{version:"2.3.6",revision:"a".repeat(40)},telegram:{enabled:false,configured:false,chatId:"",events:[]}});}
   if(p==="/admin/api/users"&&req.method==="GET")return json(accounts);
+  if(p==="/admin/api/user-invites"&&req.method==="GET")return json(invites);
+  if(p===prefix+"/users"&&req.method==="GET")return json(accounts.filter(a=>a.user.memberships.some(m=>m.tenantId==="family")));
+  if(p===prefix+"/users"&&req.method==="POST"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});
+   const row=accounts.find(a=>a.user.id===v.userId);if(!row)return empty(403);
+   row.user.memberships.push({tenantId:"family",role:v.role,mayMultiRx:v.mayMultiRx,mayInvite:v.mayInvite});return json(row)
+  }
+  if(p===prefix+"/users/outsider"&&req.method==="DELETE"){
+   accounts.find(a=>a.user.id==="outsider").user.memberships=[];return empty()
+  }
+  if(p===prefix+"/invites"&&req.method==="POST"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});
+   invites=[{id:"named-1",userId:"new-user",name:v.name,expiresAt:Date.now()+86400000}];
+   return json({userId:"new-user",invite:{id:"named-1",code:"K7MR9X4T",expiresAt:Date.now()+86400000}})
+  }
+  if(p===prefix+"/invites/named-1"&&req.method==="DELETE"){invites=[];return empty()}
+
   if(p==="/admin/api/users/target/merge-configured"&&req.method==="POST"){
    let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});
    const target=accounts.find(a=>a.user.id==="target"),sources=accounts.filter(a=>v.sourceIds.includes(a.user.id));
@@ -49,7 +66,7 @@ const {chromium}=require("playwright");
    catalog.revision++;return json(catalog)
   }
   if(p===prefix+"/devices")return json(devices);
-  if(p===prefix+"/invites")return json([]);
+  if(p===prefix+"/invites")return json(invites);
   if(p===prefix+"/audit")return json([]);
   if(p===prefix+"/guests"&&req.method==="GET")return json(guests);
   if(p===prefix+"/guest-invites"&&req.method==="POST"){let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const invite={...v,id:"guest-1",expiresAt:Date.now()+86400000,pending:true,durationHours:v.hours};guests=[invite];return json({invite,token:"ABCD2345"})}
@@ -99,8 +116,25 @@ const {chromium}=require("playwright");
   const merged=calls.find(c=>c.p.endsWith("/merge-configured")).v;
   assert.deepEqual(new Set(merged.sourceIds),new Set(["source-a","source-b"]));
   assert.equal(merged.maxDevices,5);assert.equal(merged.memberships[0].role,"ADMIN");
+  accounts.push({user:{id:"outsider",name:"Giulia",memberships:[],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"outside-1"},{id:"outside-2"}]});
   await page.locator('[data-panel="tenants"]').click();
   await page.locator(".device-table tbody tr").first().waitFor();
+  await page.locator("#existingUser").selectOption("outsider");
+  await page.locator("#existingMultiRx").check();
+  await page.locator("#addExistingUser").click();
+  await page.locator(".member-table tbody tr").filter({hasText:"Giulia"}).waitFor();
+  assert.equal(accounts.find(a=>a.user.id==="outsider").devices.length,2);
+  assert.deepEqual(calls.find(c=>c.p===prefix+"/users").v,{userId:"outsider",role:"MEMBER",mayInvite:false,mayMultiRx:true});
+  await page.locator(".member-table tbody tr").filter({hasText:"Giulia"}).getByRole("button",{name:"Rimuovi dal tenant"}).click();
+  await page.locator(".member-table tbody tr").filter({hasText:"Giulia"}).waitFor({state:"detached"});
+  assert.equal(accounts.find(a=>a.user.id==="outsider").devices.length,2);
+  await page.locator("#tenantInviteName").fill("Tommy");
+  await page.locator("#inviteForm button").click();
+  await page.locator("#newInvite").waitFor();
+  assert.equal(await page.locator("#inviteCode").inputValue(),"K7MR9X4T");
+  await page.locator(".invite-table [data-tip=revokeInvite]").click();
+  await page.locator("#invites").filter({hasText:"Nessun elemento"}).waitFor();
+
   await logo.click();
   assert.ok(await page.locator("#panel-overview").isVisible());
   assert.ok(await page.locator("#panel-tenants").isHidden());
