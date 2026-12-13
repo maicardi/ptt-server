@@ -292,6 +292,10 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 call.respond(HttpStatusCode.NoContent)
             }
             delete("/devices/{deviceId}") {
+                // Reject stale web pages rather than silently reinterpret the old access-revoke action.
+                call.respond(HttpStatusCode.Gone)
+            }
+            delete("/devices/{deviceId}/credential") {
                 val id=call.tenantId(); val device=call.deviceId()
                 call.webAccess("device_revoke","$id/$device") { token,session -> store.revokeTenantDevice(token,session,id,device) } ?: return@delete
                 call.respond(HttpStatusCode.NoContent)
