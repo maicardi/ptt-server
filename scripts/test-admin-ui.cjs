@@ -11,7 +11,7 @@ const {chromium}=require("playwright");
   {id:"2",name:"Marco",role:"ADMIN",mayInvite:false,mayMultiRx:true,description:{platform:"Linux",manufacturer:"Intel(R) Client Systems",model:"NUC11PHI7"}},
   {id:"3",name:"Giada",role:"MEMBER",mayInvite:false,mayMultiRx:false,description:{platform:"Android",manufacturer:"Xiaomi",model:"2203129G"}}
  ];
- let guests=[],calls=[],failRx=false,overviewGate=null,invites=[];
+ let guests=[],calls=[],failMember=false,overviewGate=null,invites=[];
  let accounts=[
   {user:{id:"target",name:"Marco",memberships:[{tenantId:"family",role:"ADMIN",mayMultiRx:true}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"2",description:devices[1].description},{id:"web",description:{platform:"Web"}}]},
   {user:{id:"source-a",name:"Marco",legacy:true,memberships:[{tenantId:"family",role:"MEMBER"}],maxDevices:3,selfPair:true,suspended:false},devices:[{id:"1"}]},
@@ -71,12 +71,17 @@ const {chromium}=require("playwright");
   if(p===prefix+"/guests"&&req.method==="GET")return json(guests);
   if(p===prefix+"/guest-invites"&&req.method==="POST"){let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const invite={...v,id:"guest-1",expiresAt:Date.now()+86400000,pending:true,durationHours:v.hours};guests=[invite];return json({invite,token:"ABCD2345"})}
   if(p===prefix+"/guests/guest-1"&&req.method==="DELETE"){guests=[];return empty()}
-  if(p.startsWith(prefix+"/devices/")&&req.method==="PUT"){
-   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});const d=devices.find(x=>p.includes("/devices/"+x.id+"/"));
-   if(p.endsWith("/role"))Object.assign(d,v);
-   if(p.endsWith("/multirx")){if(failRx)return empty(409);d.mayMultiRx=v.allowed}
-   return empty()
+  if(p.startsWith(prefix+"/users/")&&req.method==="PUT"){
+   let body="";for await(const chunk of req)body+=chunk;const v=JSON.parse(body);calls.push({p,v});
+   if(failMember)return empty(409);
+   const row=accounts.find(a=>a.user.id===p.split("/").at(-1));if(!row)return empty(403);
+   Object.assign(row.user.memberships.find(m=>m.tenantId==="family"),v);return json(row)
   }
+  if(p.startsWith(prefix+"/devices/")&&p.endsWith("/credential")&&req.method==="DELETE"){
+   const id=p.split("/").at(-2),index=devices.findIndex(d=>d.id===id);if(index<0)return empty(403);
+   calls.push({p});devices.splice(index,1);for(const row of accounts)row.devices=row.devices.filter(d=>d.id!==id);return empty()
+  }
+  if(p.startsWith(prefix+"/devices/")&&p.endsWith("/disconnect")&&req.method==="POST"){calls.push({p});return empty()}
   if(p==="/archive/api/browsers")return json({current:"browser-1",browsers:[{id:"browser-1",name:"Desktop",lastAccess:Date.now()}]});
   if(p==="/archive/api/audit")return json([{at:Date.now(),action:"login",browser:"browser-1"}]);
   const name=p==="/admin/"?"/admin/index.html":p==="/guest/"?"/guest/index.html":p==="/admin/icon.svg"||p==="/guest/icon.svg"?"/branding/walkie-talkie.svg":p;
@@ -174,28 +179,25 @@ const {chromium}=require("playwright");
   await page.locator("#saveChannels").click();
   await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
   assert.equal(catalog.channels[0].name,"Family draft");
-  assert.equal(await page.locator(".device-table thead th").count(),5);
-  for(const col of ["role","mayInvite","multirx","actions"]){
-   const left=await rows.locator('td[data-col="'+col+'"]').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().left));
-   assert.ok(left.every(x=>Math.abs(x-left[0])<1),col+" is not aligned");
-  }
-  const first=rows.first(),save=first.locator('[data-tip="saveDevice"]');
-  assert.equal(await first.locator("button").count(),3);
-  assert.equal(await save.getAttribute("title"),"Salva modifiche");
+  assert.equal(await page.locator(".device-table thead th").count(),2);
+  assert.equal(await rows.locator("select,input").count(),0,"device table must not expose user permissions");
+  const first=rows.first(),member=page.locator(".member-table tbody tr").filter({hasText:"Marco"}),save=member.locator('[data-tip="saveMember"]');
+  assert.equal(await first.locator("button").count(),2);
+  assert.equal(await save.getAttribute("title"),"Salva permessi utente");
   assert.equal(await first.locator('[data-tip="disconnectDevice"]').getAttribute("aria-label"),"Disconnetti dispositivo");
-  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("title"),"Revoca accesso");
+  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("title"),"Revoca dispositivo");
   assert.ok(await save.isDisabled());
-  assert.ok(await first.locator('td[data-col="mayInvite"] input').isDisabled());
-  await first.locator('td[data-col="role"] select').selectOption("MEMBER");
-  await first.locator('td[data-col="multirx"] input').uncheck();
-  await rows.nth(2).locator('td[data-col="role"] select').selectOption("ADMIN");
-  failRx=true;await save.click();await page.locator("#notice").filter({hasText:"Salvataggio parziale"}).waitFor();
-  assert.equal(calls.filter(c=>c.p.endsWith("/role")).length,1);
+  assert.ok(await member.locator('td[data-col="mayInvite"] input').isDisabled());
+  await member.locator('td[data-col="role"] select').selectOption("MEMBER");
+  await member.locator('td[data-col="multirx"] input').uncheck();
+  failMember=true;await save.click();await page.locator("#notice").filter({hasText:"Conflitto"}).waitFor();
   assert.ok(await save.isEnabled());
-  failRx=false;await save.click();await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
-  assert.equal(calls.filter(c=>c.p.endsWith("/role")).length,1);
+  assert.equal(accounts.find(a=>a.user.id==="target").user.memberships[0].role,"ADMIN");
+  failMember=false;await save.click();await page.locator("#notice").filter({hasText:"Operazione riuscita"}).waitFor();
+  assert.deepEqual(calls.at(-1),{p:prefix+"/users/target",v:{role:"MEMBER",mayInvite:false,mayMultiRx:false}});
+  assert.equal(accounts.find(a=>a.user.id==="target").user.memberships[0].role,"MEMBER");
   assert.ok(await save.isDisabled());
-  assert.equal(await rows.nth(2).locator('td[data-col="role"] select').inputValue(),"ADMIN");
+  assert.ok(!calls.some(c=>c.p.startsWith(prefix+"/devices/")&&c.v),"permissions must never be edited per device");
   await page.locator("#guestName").fill("Visitor");
   await page.locator("#guestKind").selectOption("DIRECT");
   await page.locator("#guestTarget").selectOption("Marco");
@@ -206,10 +208,14 @@ const {chromium}=require("playwright");
   assert.equal(await page.locator(".guest-table tbody tr").count(),1);
   assert.deepEqual(calls.find(c=>c.p===prefix+"/guest-invites").v,{name:"Visitor",kind:"DIRECT",destination:"Marco",hours:24});
   await page.locator("#lang").selectOption("en");
-  assert.equal(await save.getAttribute("title"),"Save changes");
+  assert.equal(await save.getAttribute("title"),"Save user permissions");
   assert.equal(await logo.getAttribute("aria-label"),"Back to dashboard");
   assert.equal(await channelRows.first().locator("[data-tip=deleteChannel]").getAttribute("title"),"Delete channel");
-  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("aria-label"),"Revoke access");
+  assert.equal(await first.locator('[data-tip="revokeDevice"]').getAttribute("aria-label"),"Revoke device");
+  await first.locator('[data-tip="revokeDevice"]').click();
+  await page.waitForFunction(()=>document.querySelectorAll(".device-table tbody tr").length===2);
+  assert.equal(await rows.count(),2);assert.equal(accounts.find(a=>a.user.id==="target").devices.length,3);assert.equal(accounts.find(a=>a.user.id==="target").user.memberships.length,1);
+  assert.ok(calls.some(c=>c.p===prefix+"/devices/1/credential"));
   await page.locator(".guest-table [data-tip=revokeGuest]").click();
   await page.locator("#guestRows").filter({hasText:"No items"}).waitFor();
   assert.ok(await page.locator("#newGuest").isHidden());
