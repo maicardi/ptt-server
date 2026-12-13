@@ -13,6 +13,8 @@ internal data class RadioDevice(
     val lastSeenMs: Long,
     val listening: Boolean,
     val ignoreSameName: Boolean = false,
+    val accountId: String? = null,
+    val legacyIdentity: Boolean = true,
 )
 
 @kotlinx.serialization.Serializable
@@ -37,11 +39,18 @@ internal object RecipientPolicy {
 
     // Snapshot IDs at acceptance. A subsequent nickname change cannot add a candidate.
     // Unknown platform is not silently assigned to either class.
-    fun direct(devices: List<RadioDevice>, senderId: String, nickname: String): List<DeliverySlot> {
+    fun direct(devices: List<RadioDevice>, senderId: String, nickname: String, recipientId: String? = null): List<DeliverySlot> {
         val target = normalize(nickname)
         require(target.isNotEmpty())
-        return devices.filter { it.id != senderId && normalize(it.nickname) == target && it.deviceClass != null }
-            .groupBy { it.deviceClass!! }
+        val senderAccount = devices.firstOrNull { it.id == senderId }?.accountId
+        val matched = devices.filter { it.id != senderId && it.deviceClass != null &&
+            (if (recipientId != null) it.accountId == recipientId else normalize(it.nickname) == target) &&
+            (senderAccount == null || it.accountId != senderAccount) }
+        // Old radios may still send by name. Preserve legacy-only routing but
+        // never allow an ambiguous nickname to select a registered account.
+        if (recipientId == null && matched.any { !it.legacyIdentity } &&
+            matched.map { it.accountId ?: it.id }.distinct().size > 1) return emptyList()
+        return matched.groupBy { it.deviceClass!! }
             .map { (kind, members) -> DeliverySlot(kind.name, members.map { it.id }.toSet()) }
             .sortedBy { it.key }
     }
