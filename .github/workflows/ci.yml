@@ -43,6 +43,8 @@ jobs:
           node --check src/main/resources/guest/audio.js
           if [ -f src/main/resources/guest/opus.js ]; then node --check src/main/resources/guest/opus.js; fi
           node --check src/main/resources/admin/app.js
+          if [ -f src/main/resources/guest/account.js ]; then node --check src/main/resources/guest/account.js; fi
+          if [ -f src/main/resources/guest/sw.js ]; then node --check src/main/resources/guest/sw.js; fi
 
       - name: Admin browser regression
         if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity'
@@ -68,6 +70,10 @@ jobs:
           done
           test -x build/install/PTTdroidServer/bin/PTTdroidServer
           tar -C build/install -cf "$RUNNER_TEMP/ptt-server-runtime.tar" PTTdroidServer
+
+      - name: Registered browser and PWA integration with real server
+        if: github.ref == 'refs/heads/feature/v2.4.0-user-identity'
+        run: NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-web-client.cjs
 
       - name: Upload tested runtime for Docker packaging
         uses: actions/upload-artifact@v4
