@@ -5,6 +5,7 @@ import com.github.devapro.pttdroid.server.archive.ArchiveService
 import com.github.devapro.pttdroid.server.archive.archiveRoutes
 import com.github.devapro.pttdroid.server.delivery.DeliveryStore
 import com.github.devapro.pttdroid.server.delivery.deliveryRoutes
+import com.github.devapro.pttdroid.server.delivery.directLiveSocket
 import com.github.devapro.pttdroid.server.delivery.guestDirectRoutes
 import com.github.devapro.pttdroid.server.protocol.ProtocolJson
 import com.github.devapro.pttdroid.server.protocol.PROTOCOL_VERSION
@@ -75,7 +76,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     guestRoutes(relay, store, delivery != null)
     if (delivery != null) {
         guestDirectRoutes(relay, store, delivery, directHub)
-        com.github.devapro.pttdroid.server.delivery.directLiveSocket(relay, store, delivery, directHub, browser = true)
+        directLiveSocket(relay, store, delivery, directHub, browser = true)
     }
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v4") {
