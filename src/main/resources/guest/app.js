@@ -112,7 +112,7 @@ ptt.onblur=()=>{if(!toggle)release()};ptt.oncontextmenu=e=>e.preventDefault();wi
 async function loadGuest(value){
     permanent=false;profile=null;owner="";$("accountControls").hidden=true;$("accountExtras").hidden=true;token=value;info=await(await api("/guest/api/status")).json();
     if(direct()&&!info.directEnabled){status("noDirect");info=null;activation(true);return}
-    save(token);try{localStorage.setItem(kindKey,"GUEST")}catch{}activation(false);status("offline");translate();
+    save(token);try{localStorage.setItem(kindKey,"GUEST")}catch{}status("offline");translate();activation(false);
     clearInterval(expiryTimer);expiryTimer=setInterval(()=>{if(info&&Date.now()>=info.invite.expiresAt){clearInterval(expiryTimer);stop(false);info=null;token="";save("");activation(true);status("invalid")}},1000);
 }
 
@@ -151,7 +151,7 @@ async function loadUser(value){
     const memberships=await accountApi("/api/v3/tenants");$("tenant").replaceChildren(...memberships.map(m=>option(m.tenant.id,m.tenant.name)));
     info={invite:{name:profile.user.name,kind:"CHANNEL",destination:"",expiresAt:8640000000000000},archiveEnabled:true};
     $("accountControls").hidden=false;$("accountExtras").hidden=false;renderDevices();$("pairCode").textContent="";
-    save(token);try{localStorage.setItem(kindKey,"USER")}catch{}activation(false);await chooseTenant();status("offline");translate();
+    save(token);try{localStorage.setItem(kindKey,"USER")}catch{}await chooseTenant();status("offline");translate();activation(false);
 }
 async function loadAccess(result){if(result.kind==="USER")await loadUser(result.token);else await loadGuest(result.token)}
 $("tenant").onchange=()=>chooseTenant().catch(()=>status("error"));
