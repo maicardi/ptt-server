@@ -29,6 +29,7 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable internal data class UserCreateRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true)
 @Serializable internal data class UserConfigureRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true, val suspended: Boolean = false)
 @Serializable private data class UserActivationRequest(val code: String)
+@Serializable internal data class GuestCreateRequest(val name: String, val kind: GuestDestination, val destination: String, val hours: Long)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
 @Serializable private data class OwnRadioRequest(val name: String, val deviceToken: String? = null) {
     override fun toString() = "OwnRadioRequest(credentials=<redacted>)"
@@ -79,6 +80,18 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
             call.checked {
                 val r = call.body<UserActivationRequest>()
                 call.respond(store.activateUser(r.code, call.request.local.remoteHost))
+            }
+        }
+        post("/guest/activate") {
+            call.checked {
+                val r = call.body<UserActivationRequest>()
+                call.respond(store.activateGuest(r.code, call.request.local.remoteHost))
+            }
+        }
+        post("/tenants/{tenantId}/guest-invites") {
+            call.checked {
+                val r = call.body<GuestCreateRequest>()
+                call.respond(store.issueGuest(call.token(), call.adminSession(), call.id(), r.name, r.kind, r.destination, r.hours, shortCode = true))
             }
         }
         get("/me") { call.checked { call.respond(store.myUser(call.token())) } }
