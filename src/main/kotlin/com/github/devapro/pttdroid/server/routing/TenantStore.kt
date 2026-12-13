@@ -744,7 +744,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         membership(a, id)
         val devices = radioDevicesLocked(id) + data.guests.filter { g ->
             g.tenantId == id && a in g.targetDeviceIds && directGuestValid(g)
-        }.map { RadioDevice(it.id, it.name, DeviceClass.DESKTOP, clock(), false) }
+        }.map { RadioDevice(it.id, it.name, DeviceClass.DESKTOP, clock(), false, accountId = it.id, legacyIdentity = false) }
         block(a, devices)
     }
 
@@ -755,7 +755,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
                 "Linux", "Windows", "macOS", "Desktop", "Web" -> DeviceClass.DESKTOP
                 else -> null
             }
-            RadioDevice(d.id, d.name, kind, clock(), live.values.any { it.device == d.id && it.tenant == id })
+            RadioDevice(d.id, d.name, kind, clock(), live.values.any { it.device == d.id && it.tenant == id }, accountId = userFor(d).id, legacyIdentity = userFor(d).legacy)
         }
     /** Called only inside deliveryAuthorized, which already owns the tenant mutex. */
     internal suspend fun deliveryEpochLocked(id: String, channel: Int): Long? = space(id).directory.deliveryEpoch(channel)
