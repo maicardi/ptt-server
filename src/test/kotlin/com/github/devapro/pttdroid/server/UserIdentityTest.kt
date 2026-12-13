@@ -178,6 +178,50 @@ class UserIdentityTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun existingMembershipsAndLegacyInviteRetirement() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-membership")
+        try {
+            val store = TenantStore(config(root))
+            val admin = store.elevate(superToken,pin).token
+            val friends = store.create(superToken,admin,"Friends")
+            val initial = store.createUser(superToken,admin,"Giada",listOf(Membership(FAMILY_TENANT)),3,true)
+            val phone = store.activateUser(initial.invite.code,"phone")
+            val pc = store.activateUser(store.pairDevice(phone.token).code,"pc")
+            val obsolete = store.issue(superToken,admin,friends.id,TenantRole.MEMBER,false)
+            val short = store.inviteNamedUser(superToken,admin,friends.id,"Tommy",TenantRole.ADMIN)
+            val restarted = TenantStore(config(root))
+            val lease = restarted.elevate(superToken,pin).token
+            assertFailsWith<TenantDenied> { restarted.activate(obsolete.code,"Old","",null) }
+            assertTrue(Files.exists(root.resolve("tenants.pre-v2.4.2.json")))
+            assertEquals(listOf(short.invite.id),restarted.invites(superToken,lease,friends.id).map { it.id })
+            assertEquals("Tommy",restarted.allUserInvites(superToken,lease).single().name)
+            val delegated = restarted.activateUser(short.invite.code,"delegate")
+            restarted.enrollPin(delegated.token,pin)
+            val delegatedLease = restarted.elevate(delegated.token,pin).token
+            assertFailsWith<TenantDenied> { restarted.addUserToTenant(delegated.token,delegatedLease,friends.id,initial.userId,TenantRole.MEMBER,false,true) }
+            val added = restarted.addUserToTenant(superToken,lease,friends.id,initial.userId,TenantRole.MEMBER,false,true)
+            assertEquals(2,added.devices.size)
+            assertEquals(setOf(FAMILY_TENANT,friends.id),restarted.list(phone.token).map { it.tenant.id }.toSet())
+            assertEquals(restarted.list(phone.token),restarted.list(pc.token))
+            assertTrue(restarted.tenantUsers(delegated.token,delegatedLease,friends.id).all { it.user.memberships.all { m -> m.tenantId == friends.id } })
+            assertFailsWith<TenantConflict> { restarted.addUserToTenant(superToken,lease,friends.id,initial.userId,TenantRole.MEMBER,false,false) }
+            restarted.removeUserFromTenant(delegated.token,delegatedLease,friends.id,initial.userId)
+            assertEquals(listOf(FAMILY_TENANT),restarted.list(pc.token).map { it.tenant.id })
+            restarted.removeUserFromTenant(superToken,lease,FAMILY_TENANT,initial.userId)
+            assertTrue(restarted.list(phone.token).isEmpty())
+            assertEquals(initial.userId,restarted.myUser(pc.token).user.id)
+            assertEquals(2,restarted.myUser(phone.token).devices.size)
+            restarted.addUserToTenant(superToken,lease,friends.id,initial.userId,TenantRole.MEMBER,false,false)
+            assertEquals(friends.id,restarted.list(pc.token).single().tenant.id)
+            val pending = restarted.recoverUser(superToken,lease,initial.userId)
+            restarted.cancelUserInvite(superToken,lease,pending.id)
+            assertFailsWith<TenantDenied> { restarted.activateUser(pending.code,"revoked") }
+            val persisted = TenantStore(config(root))
+            assertEquals(friends.id,persisted.list(phone.token).single().tenant.id)
+            assertEquals(initial.userId,persisted.myUser(pc.token).user.id)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun normalizationAndGlobalThrottle() {
         assertEquals("K7MR9X4T", ActivationCodes.normalize("k7mr-9x4t"))
         assertNull(ActivationCodes.normalize("O7MR9X4T"))
