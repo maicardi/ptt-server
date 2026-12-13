@@ -22,7 +22,7 @@ internal fun ApplicationCall.guestHeaders() {
     response.header("X-Content-Type-Options", "nosniff")
     response.header("X-Frame-Options", "DENY")
     response.header("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
-    response.header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    response.header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 }
 internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.readGuestHello(): GuestHello? =
     withTimeoutOrNull(5000L) {
@@ -47,6 +47,8 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
     get("/guest/app.js") { call.asset("app.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/opus.js") { call.asset("opus.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/audio.js") { call.asset("audio.js", ContentType.parse("application/javascript; charset=utf-8")) }
+    get("/guest/manifest.webmanifest") { call.asset("manifest.webmanifest", ContentType.parse("application/manifest+json")) }
+    get("/guest/sw.js") { call.asset("sw.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/style.css") { call.asset("style.css", ContentType.Text.CSS.withCharset(Charsets.UTF_8)) }
     get("/guest/api/status") {
         call.guestHeaders()
