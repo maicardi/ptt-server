@@ -132,6 +132,7 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     guestName: String? = null,
     guestPin: String? = null,
     guestProtocol: Int = 1,
+    browserRadio: Boolean = false,
 ) {
     val requestedVersion = if (guestChannel != null) "1" else call.request.queryParameters["v"]
     val version = requestedVersion?.toIntOrNull() ?: 1
@@ -170,8 +171,8 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
         receiveOnly = guestChannel == null && config.multiTenantEnabled && call.request.headers["X-PTT-Receive-Only"] == "1",
     )
 
-    session.reliableGroupRequested = guestChannel == null && call.request.headers["X-PTT-Reliable-Group"] == "1"
-    session.reliableOpus = guestChannel == null && session.protocolVersion == 2 && call.request.headers["X-PTT-Reliable-Opus"] == "1"
+    session.reliableGroupRequested = browserRadio || (guestChannel == null && call.request.headers["X-PTT-Reliable-Group"] == "1")
+    session.reliableOpus = session.protocolVersion == 2 && (browserRadio || (guestChannel == null && call.request.headers["X-PTT-Reliable-Opus"] == "1"))
 
     // One writer coroutine per session. Nothing else ever touches this socket's outgoing
     // side, so a stalled or failed write is contained to this session alone.
