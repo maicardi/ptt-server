@@ -19,7 +19,7 @@ import java.util.Base64
 @Serializable internal data class DirectLivePacket(
     val type:String,val id:String="",val recipient:String="",val createdAt:Long=0,
     val senderId:String="",val senderName:String="",val slot:String="",val pcm:String="",
-    val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,
+    val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,val recipientId:String?=null,
 )
 internal class DirectLiveHub {
     internal class Peer(val tenant:String,val device:String,val opus:Boolean) {
@@ -155,11 +155,12 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                 when(p.type) {
                     "start" -> {
                         require(UUID.fromString(p.id).toString()==p.id)
+                        val recipientId=p.recipientId?.also { require(UUID.fromString(it).toString()==it) }
                         val dest=RecipientPolicy.normalize(p.recipient)
                         require(dest.length in 1..32 && dest.none(Char::isISOControl))
                         val n=withContext(Dispatchers.IO) {
                             authority.deliveryAuthorized(token,tenant) { actor,devices ->
-                                val slots=RecipientPolicy.direct(devices,actor,dest)
+                                val slots=RecipientPolicy.direct(devices,actor,dest,recipientId)
                                 val message=DeliveryMessage(p.id,tenant,actor,DestinationKind.DIRECT,dest,p.createdAt,devices.first{it.id==actor}.nickname)
                                 if(slots.isEmpty() || !store.reserveDirect(message,slots,System.currentTimeMillis())) -1
                                 else {
