@@ -17,8 +17,12 @@ internal data class GuestInvite(
     val tokenHash: String,
     val targetDeviceIds: Set<String> = emptySet(),
     val channelEpoch: Long? = null,
+    val activationHash: String? = null,
+    val durationHours: Long? = null,
+    val issuerDeviceId: String? = null,
 ) {
     fun active(now: Long): Boolean = now < expiresAt
+    val pending: Boolean get() = activationHash != null
     override fun toString(): String = "GuestInvite(id=$id, kind=$kind, expiresAt=$expiresAt)"
 }
 
@@ -29,6 +33,8 @@ internal data class GuestInviteInfo(
     val kind: GuestDestination,
     val destination: String,
     val expiresAt: Long,
+    val pending: Boolean = false,
+    val durationHours: Long? = null,
 )
 
 @Serializable
@@ -36,7 +42,7 @@ internal data class IssuedGuestInvite(val invite: GuestInviteInfo, val token: St
     override fun toString(): String = "IssuedGuestInvite(invite=$invite, token=<redacted>)"
 }
 
-internal fun GuestInvite.info() = GuestInviteInfo(id, name, kind, destination, expiresAt)
+internal fun GuestInvite.info() = GuestInviteInfo(id, name, kind, destination, expiresAt, pending, durationHours)
 
 internal object GuestDuration {
     private val allowed = setOf(1L, 3L, 24L, 168L, 720L, 8760L)
