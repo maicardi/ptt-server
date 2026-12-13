@@ -49,14 +49,14 @@ const {chromium} = require("playwright");
         const alice=await newPage();await activate(alice,first.invite.code.toLowerCase().replace(/(.{4})/,"$1-"));
         assert.equal(await alice.locator("#identity").textContent(),"Browser Alice");
         await alice.locator("#accountControls").waitFor();
-        const manifest=await request("/guest/manifest.webmanifest");assert.ok(manifest.includes("standalone"));
+        const manifest=await request("/guest/manifest.webmanifest");assert.equal(manifest.display,"standalone");
         await alice.evaluate(async()=>{await navigator.serviceWorker.ready});
         assert.ok(await alice.evaluate(async()=>!!(await navigator.serviceWorker.getRegistration("/guest/"))));
         const firstToken=await alice.evaluate(()=>localStorage.getItem("wt.guest.session.v4"));
         await request("/api/v4/web/activate","POST",{code:first.invite.code},{},403);
         await request("/api/v3/admin/pin","GET",undefined,{"X-PTT-Token":firstToken},403);
         await request("/api/v3/device/description","PUT",{platform:"Linux"},{"X-PTT-Token":firstToken},403);
-        await alice.reload();await alice.locator("#accountControls").waitFor();assert.equal(await alice.locator("#identity").textContent(),"Browser Alice");
+        await alice.reload();await alice.locator("#identity").filter({hasText:"Browser Alice"}).waitFor();await alice.locator("#accountControls").waitFor();
         await alice.locator("#pair").click();await alice.waitForFunction(()=>document.querySelector("#pairCode").textContent.length===8);
         const pairCode=await alice.locator("#pairCode").textContent();
         const paired=await newPage();await activate(paired,pairCode);
@@ -83,7 +83,7 @@ const {chromium} = require("playwright");
         await bob.locator("#connect").click();
 
         // Direct delivery via the actual browser socket and persistent journal.
-        await alice.reload();await alice.locator("#accountControls").waitFor();
+        await alice.reload();await alice.locator("#identity").filter({hasText:"Browser Alice"}).waitFor();await alice.waitForFunction(()=>document.querySelector("#target").options.length>0);
         await alice.locator("#mode").selectOption("DIRECT");
         await alice.locator("#target").selectOption(second.userId);
         await connect(alice);
@@ -107,7 +107,7 @@ const {chromium} = require("playwright");
         await visitor.locator("#dnd").click();assert.equal(await visitor.locator("#dnd").getAttribute("aria-pressed"),"true");
         const visitorToken=await visitor.evaluate(()=>localStorage.getItem("wt.guest.session.v4"));
         await request("/api/v4/me","GET",undefined,{"X-PTT-Token":visitorToken},403);
-        await visitor.reload();await visitor.locator("#radio").waitFor();assert.equal(await visitor.locator("#identity").textContent(),"Guest Test");
+        await visitor.reload();await visitor.locator("#identity").filter({hasText:"Guest Test"}).waitFor();
         assert.deepEqual(errors,[]);
         console.log("Real server + Chromium: activation, persistence, PWA, pairing, revocation, browser restrictions, group PTT, toggle/DND, durable direct delivery and history passed.");
     }catch(e){console.error(logs);throw e}
