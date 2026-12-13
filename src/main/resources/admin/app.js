@@ -156,7 +156,7 @@ function renderUsers(){
         const dev=el("details"),summary=el("summary",row.devices.length+"/"+(u.maxDevices??"∞")+" · "+t("showDevices"));dev.className="user-devices";dev.append(summary);
         for(const d of row.devices){const item=el("div");item.className="user-device";item.append(el("small",deviceLabel(d)),button("revoke",async()=>{if(!confirm(t("confirmRevoke")))return;await api("/admin/api/users/"+encodeURIComponent(u.id)+"/devices/"+encodeURIComponent(d.id),"DELETE");await loadUsers();good()},true));dev.append(item)}
         cell(e,"devices",dev);
-        const actions=actionGroup(button("editUser",async()=>openUser(row)),button("recoverUser",async()=>{clearUserInvite();showUserInvite(await api("/admin/api/users/"+encodeURIComponent(u.id)+"/invite","POST"));$("userInviteBox").scrollIntoView({block:"nearest"});good()}),button("mergeUser",async()=>openMerge(row)));
+        const actions=actionGroup(button("editUser",async()=>openUser(row)),button("recoverUser",async()=>{clearUserInvite();showUserInvite(await api("/admin/api/users/"+encodeURIComponent(u.id)+"/invite","POST"));allInviteRows=await api("/admin/api/user-invites");renderInviteList($("allUserInvites"),allInviteRows,"/admin/api/user-invites",loadUsers);$("userInviteBox").scrollIntoView({block:"nearest"});good()}),button("mergeUser",async()=>openMerge(row)));
         actions.classList.add("user-actions");cell(e,"actions",actions,"action-cell");body.append(e);
     }
 }
