@@ -36,7 +36,7 @@ private const val ADMIN_MS = 900_000L
 @Serializable internal enum class TenantRole { MEMBER, ADMIN }
 @Serializable internal data class Membership(val tenantId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
 @Serializable internal data class DeviceDescription(val platform: String, val manufacturer: String = "", val model: String = "")
-@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>, val description: DeviceDescription? = null, val userId: String? = null)
+@Serializable internal data class DeviceRecord(val id: String, val name: String, val tokenHash: String, val pinVerifier: String, val memberships: List<Membership>, val description: DeviceDescription? = null, val userId: String? = null, val browser: Boolean = false)
 @Serializable internal data class DeviceInfo(val id: String, val name: String, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false, val description: DeviceDescription? = null)
 @Serializable internal data class TenantAccess(val tenant: TenantInfo, val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean = false)
 @Serializable internal data class InviteRecord(val id: String, val tenantId: String, val hash: String, val expiresAt: Long, val role: TenantRole, val mayInvite: Boolean, val issuedBy: String = "super")
@@ -203,6 +203,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
     private fun admin(token: String, session: String, id: String): String {
         val a = elevation(token, session)
+        if (a != "super" && data.devices.any { it.id == a && (it.browser || it.description?.platform == "Web") }) throw TenantDenied()
         if (membership(a, id).role != TenantRole.ADMIN) throw TenantDenied()
         return a
     }
@@ -237,14 +238,14 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         val a = actor(token)
         if (a == "super") return@withLock true
         val d = data.devices.first { it.id == a }
-        if (!canAdminister(d)) throw TenantDenied()
+        if (d.browser || d.description?.platform == "Web" || !canAdminister(d)) throw TenantDenied()
         d.pinVerifier.isNotEmpty()
     }
     suspend fun enrollPin(token: String, pin: String) = lock.withLock {
         val a = actor(token)
         if (a == "super") throw TenantDenied()
         val d = data.devices.first { it.id == a }
-        if (!canAdminister(d)) throw TenantDenied()
+        if (d.browser || d.description?.platform == "Web" || !canAdminister(d)) throw TenantDenied()
         if (d.pinVerifier.isNotEmpty()) throw TenantConflict()
         val next = d.copy(pinVerifier = verifier(pin))
         mutate(data.copy(devices = data.devices.map { if (it.id == a) next else it }), a, d.memberships.first().tenantId, "admin_pin_enroll")
@@ -264,6 +265,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
     suspend fun elevate(token: String, pin: String): AdminSession = lock.withLock {
         val a = actor(token)
+        if (a != "super" && data.devices.any { it.id == a && (it.browser || it.description?.platform == "Web") }) throw TenantDenied()
         val now = clock()
         val prior = attempts[a]?.takeIf { now - it.second < 60_000 }
         if ((prior?.first ?: 0) >= 5) throw TenantDenied()
@@ -374,13 +376,19 @@ internal class TenantStore(private val config: ServerConfig, private val archive
     }
     suspend fun invites(token: String, session: String, id: String): List<InviteInfo> = lock.withLock {
         admin(token, session, id)
-        data.invites.filter { it.tenantId == id && it.expiresAt > clock() }.map { InviteInfo(it.id, it.expiresAt) }
+        data.invites.filter { it.tenantId == id && it.expiresAt > clock() }.map { InviteInfo(it.id, it.expiresAt) } +
+            data.userInvites.filter { it.issuerTenantId == id && it.expiresAt > clock() }.map { InviteInfo(it.id, it.expiresAt) }
     }
     suspend fun cancelInvite(token: String, session: String, id: String, inviteId: String) = lock.withLock {
         val a = admin(token, session, id)
-        if (id == FAMILY_TENANT && a != "super") throw TenantDenied()
-        if (data.invites.none { it.tenantId == id && it.id == inviteId }) throw TenantDenied()
-        mutate(data.copy(invites = data.invites.filterNot { it.tenantId == id && it.id == inviteId }), a, id, "invite_revoke")
+        val named = data.userInvites.firstOrNull { it.issuerTenantId == id && it.id == inviteId }
+        if (named != null) {
+            mutate(data.copy(userInvites = data.userInvites.filterNot { it.id == inviteId }), a, id, "user_invite_revoke")
+        } else {
+            if (id == FAMILY_TENANT && a != "super") throw TenantDenied()
+            if (data.invites.none { it.tenantId == id && it.id == inviteId }) throw TenantDenied()
+            mutate(data.copy(invites = data.invites.filterNot { it.tenantId == id && it.id == inviteId }), a, id, "invite_revoke")
+        }
     }
     suspend fun activate(code: String, name: String, pin: String, existingToken: String?): ActivatedDevice = lock.withLock {
         require(code.length == 43 && name.trim().length in 1..32)
@@ -513,7 +521,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         requireDeviceCapacity(u)
         val issued = secret()
-        val d = DeviceRecord(UUID.randomUUID().toString(), u.name, hash(issued), "", u.memberships, description = if (browser) DeviceDescription("Web") else null, userId = u.id)
+        val d = DeviceRecord(UUID.randomUUID().toString(), u.name, hash(issued), "", u.memberships, description = if (browser) DeviceDescription("Web") else null, userId = u.id, browser = browser)
         // Explicit pairing/recovery is the only way to adopt a migrated legacy identity.
         val next = data.copy(users = data.users.map { if (it.id == u.id) it.copy(legacy = false) else it },
             devices = data.devices.map { if ((it.userId ?: it.id) == u.id) it.copy(userId = u.id) else it } + d,
@@ -659,6 +667,9 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         val next = description.copy(manufacturer = clean(description.manufacturer), model = clean(description.model))
         val current = data.devices.first { it.id == id }
+        if (current.browser || current.description?.platform == "Web") {
+            if (next.platform != "Web") throw TenantDenied()
+        }
         if (current.description != next) {
             persist(data.copy(devices = data.devices.map { if (it.id == id) it.copy(description = next) else it }))
         }
