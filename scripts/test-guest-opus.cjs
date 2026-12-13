@@ -17,6 +17,19 @@ const {chromium}=require("playwright");
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage();
   await page.goto("http://127.0.0.1:"+server.address().port);
+  const dir=process.env.WT_OPUS_INTEROP_DIR;
+  if(process.argv.includes("--decode-native")){
+   assert.ok(dir,"WT_OPUS_INTEROP_DIR required");
+   const bytes=Array.from(fs.readFileSync(path.join(dir,"concentus.opus")));
+   const native=await page.evaluate(async bytes=>{
+    let energy=0,peak=0,n=0,failed=false;
+    const decoder=new GuestOpus.Decoder((pcm)=>{for(const v of pcm){energy+=v*v;peak=Math.max(peak,Math.abs(v));n++}},()=>{failed=true});
+    try{for(const p of GuestOpus.packets(Uint8Array.from(bytes)))decoder.push(p);await decoder.finish()}finally{decoder.close()}
+    return {rms:Math.sqrt(energy/n),peak,n,failed};
+   },bytes);
+   console.log("Concentus -> Chromium:",JSON.stringify(native));
+   assert.equal(native.failed,false);assert.ok(native.n>0&&native.rms>0.01&&native.peak>0.02,JSON.stringify(native));return;
+  }
   const result=await page.evaluate(async()=>{
    const fallback=await (async()=>{
     const original=globalThis.AudioEncoder;
@@ -30,7 +43,7 @@ const {chromium}=require("playwright");
    try{
     for(let i=0;i<25;i++){
      const pcm=new Int16Array(640);
-     for(let j=0;j<640;j++)pcm[j]=Math.round(6000*Math.sin((i*640+j)*.07));
+     for(let j=0;j<640;j++)pcm[j]=Math.round(6000*Math.sin((i*640+j)*2*Math.PI*440/16000));
      encoder.push(pcm.buffer);
      if(i%4===3)await new Promise(r=>setTimeout(r,20));
     }
@@ -41,7 +54,7 @@ const {chromium}=require("playwright");
    let frames=0,energy=0,peak=0,n=0;const decoder=new GuestOpus.Decoder((pcm,rate)=>{frames+=pcm.length/rate*48000;for(const value of pcm){energy+=value*value;peak=Math.max(peak,Math.abs(value));n++}},()=>{failure=true});
    try{for(const p of GuestOpus.packets(payload))decoder.push(p);await decoder.finish()}finally{decoder.close()}
    let truncated=false;try{[...GuestOpus.packets(payload.slice(0,-1))]}catch{truncated=true}
-   return {supported,fallback,size,frames,packets:parts.length,failure,truncated,rms:n?Math.sqrt(energy/n):0,peak};
+   return {payload:Array.from(payload),supported,fallback,size,frames,packets:parts.length,failure,truncated,rms:n?Math.sqrt(energy/n):0,peak};
   });
   assert.equal(result.fallback,false);
   // Chromium is the reference browser for this release. A fallback-only result here is
@@ -53,6 +66,8 @@ const {chromium}=require("playwright");
   assert.ok(result.rms>0.01&&result.peak>0.02,"Opus roundtrip lost audible signal: "+JSON.stringify(result));
   assert.ok(result.size<8000);
   assert.equal(result.truncated,true);
+  if(dir){fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,"chromium.opus"),Buffer.from(result.payload));}
+  delete result.payload;
   console.log("Guest WebCodecs Opus roundtrip:",JSON.stringify(result));
  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(err=>{console.error(err);process.exitCode=1});
