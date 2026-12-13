@@ -83,7 +83,7 @@ const {chromium} = require("playwright");
         await bob.locator("#micStatus").filter({hasText:"Segnale microfonico rilevato"}).waitFor({timeout:15000});
         assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>=30),"local microphone test has no measurable signal");
         assert.ok(await bob.evaluate(()=>!micTestSession&&!ws),"local mic test leaked a radio connection");
-        await bob.locator("#forcePcm").check();
+        assert.equal(await bob.locator("#forcePcm").count(),0,"unsafe codec selection exposed");
         await connect(bob);
         assert.equal(await bob.evaluate(()=>groupProtocol),1);
         await bob.locator("#dnd").click();assert.equal(await bob.locator("#dnd").getAttribute("aria-pressed"),"true");assert.ok(await bob.locator("#ptt").isDisabled());
@@ -115,18 +115,21 @@ const {chromium} = require("playwright");
         });
         const sentIds=[];
         await alice.locator("#micSettings summary").click();
-        assert.ok(await alice.locator("#forcePcm").isChecked(),"PCM must be the safe browser default");
-        for(const codec of ["pcm16le","opus"]){
+        assert.equal(await alice.locator("#forcePcm").count(),0);
+        // Both normal hold-to-talk and toggle must use compatible audio, even when WebCodecs exists.
+        for(const mode of ["toggle","hold"]){
+        const codec="pcm16le";
         transmittedId=null;
-        await alice.locator("#forcePcm").setChecked(codec==="pcm16le");
         await connect(alice);
         assert.equal(await alice.evaluate(()=>directCodec),codec,"wrong negotiated direct codec");
-        if(await alice.locator("#toggle").getAttribute("aria-pressed")!=="true")await alice.locator("#toggle").click();
-        await alice.locator("#ptt").click();await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
+        assert.equal(await alice.evaluate(()=>opusCap),false,"incompatible Opus must not be advertised");
+        if((await alice.locator("#toggle").getAttribute("aria-pressed")==="true")!==(mode==="toggle"))await alice.locator("#toggle").click();
+        if(mode==="toggle")await alice.locator("#ptt").click();else{await alice.locator("#ptt").hover();await alice.mouse.down()}
+        await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
         await sleep(850);
         const capture=await alice.evaluate(()=>({...micStats,rms:Math.sqrt(micStats.energy/Math.max(1,micStats.samples))}));
         assert.ok(capture.peak>0.02&&capture.frames>0&&capture.rms>0.01,"direct PTT captured silence: "+JSON.stringify({codec,capture}));
-        await alice.locator("#ptt").click();
+        if(mode==="toggle")await alice.locator("#ptt").click();else await alice.mouse.up();
         const sent=transmittedId;
         assert.match(sent||"",/^[0-9a-f-]{36}$/,"direct start frame did not carry a message ID");
         const senderProfile=await request("/api/v4/me","GET",undefined,{"X-PTT-Token":firstToken});
@@ -198,6 +201,10 @@ const {chromium} = require("playwright");
         const visitorToken=await visitor.evaluate(()=>localStorage.getItem("wt.guest.session.v4"));
         await request("/api/v4/me","GET",undefined,{"X-PTT-Token":visitorToken},403);
         await visitor.reload();await visitor.locator("#identity").filter({hasText:"Guest Test"}).waitFor();
+        await connect(visitor);assert.equal(await visitor.evaluate(()=>groupProtocol),1);assert.equal(await visitor.evaluate(()=>opusCap),false);
+        await visitor.locator("#toggle").click();await visitor.locator("#ptt").click();await visitor.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
+        await sleep(600);assert.ok(await visitor.evaluate(()=>micStats.frames>0&&Math.sqrt(micStats.energy/Math.max(1,micStats.samples))>0.01),"guest microphone captured silence");
+        await visitor.locator("#ptt").click();await visitor.locator("#ptt").filter({hasText:"PARLA"}).waitFor();await visitor.locator("#connect").click();
         assert.deepEqual(errors,[]);
         console.log("Real server + Chromium: activation, persistence, PWA, pairing, revocation, browser restrictions, group PTT, toggle/DND, durable direct delivery and history passed.");
     }catch(e){console.error(logs);throw e}
