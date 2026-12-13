@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.*
+import kotlinx.serialization.json.*
 
 class UserIdentityTest {
     private val superToken = "a".repeat(64)
@@ -219,6 +220,61 @@ class UserIdentityTest {
             val persisted = TenantStore(config(root))
             assertEquals(friends.id,persisted.list(phone.token).single().tenant.id)
             assertEquals(initial.userId,persisted.myUser(pc.token).user.id)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun migrateMembershipsAndManageUsersWithoutDuplicatedDevicePermissions() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("user-authority")
+        try {
+            val store = TenantStore(config(root))
+            val admin = store.elevate(superToken, pin).token
+            val friends = store.create(superToken, admin, "Friends")
+            val invite = store.createUser(superToken, admin, "Marco", listOf(Membership(FAMILY_TENANT), Membership(friends.id)), 4, true)
+            val phone = store.activateUser(invite.invite.code, "phone")
+            val pc = store.activateUser(store.pairDevice(phone.token).code, "pc")
+            val old = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Legacy", null)
+            val path = root.resolve("tenants.json")
+            val snapshot = Json.parseToJsonElement(Files.readString(path)).jsonObject
+            val users = snapshot.getValue("users").jsonArray.map { it.jsonObject }
+            // Recreate a pre-v2.4.4 snapshot with duplicated permissions, plus an older
+            // device that has no user record at all.
+            val oldDevices = snapshot.getValue("devices").jsonArray.map { entry ->
+                val d = entry.jsonObject
+                val u = users.single { it.getValue("id") == d.getValue("userId") }
+                JsonObject(d + ("memberships" to u.getValue("memberships")) +
+                    ("userId" to if (d.getValue("id").jsonPrimitive.content == old.deviceId) JsonNull else d.getValue("userId")))
+            }
+            val oldData = JsonObject(snapshot + ("devices" to JsonArray(oldDevices)) +
+                ("users" to JsonArray(users.filterNot { it.getValue("id").jsonPrimitive.content == old.deviceId }))).toString()
+            Files.writeString(path, oldData)
+            val migrated = TenantStore(config(root))
+            assertEquals(oldData, Files.readString(root.resolve("tenants.pre-v2.4.4.json")))
+            assertEquals(invite.userId, migrated.myUser(phone.token).user.id)
+            assertEquals(invite.userId, migrated.myUser(pc.token).user.id)
+            assertEquals(old.deviceId, migrated.myUser(old.token).user.id)
+            assertEquals(FAMILY_TENANT, migrated.list(old.token).single().tenant.id)
+            val lease = migrated.elevate(superToken, pin).token
+            val updated = migrated.configureTenantUser(superToken, lease, friends.id, invite.userId, TenantRole.ADMIN, false, true)
+            assertEquals(2, updated.devices.size)
+            for (radio in listOf(phone, pc)) {
+                val access = migrated.list(radio.token).single { it.tenant.id == friends.id }
+                assertEquals(TenantRole.ADMIN, access.role)
+                assertTrue(access.mayMultiRx)
+            }
+            val third = migrated.activateUser(migrated.pairDevice(pc.token).code, "third")
+            assertEquals(migrated.list(pc.token), migrated.list(third.token))
+            migrated.revokeTenantDevice(superToken, lease, friends.id, phone.deviceId)
+            assertFailsWith<TenantDenied> { migrated.myUser(phone.token) }
+            assertEquals(2, migrated.myUser(pc.token).devices.size)
+            assertEquals(2, migrated.list(pc.token).size)
+            migrated.removeUserFromTenant(superToken, lease, friends.id, invite.userId)
+            assertEquals(listOf(FAMILY_TENANT), migrated.list(pc.token).map { it.tenant.id })
+            assertEquals(migrated.list(pc.token), migrated.list(third.token))
+            val persisted = Json.parseToJsonElement(Files.readString(path)).jsonObject
+            assertTrue(persisted.getValue("devices").jsonArray.all { d -> d.jsonObject["memberships"]?.jsonArray?.isEmpty() != false })
+            val restarted = TenantStore(config(root))
+            assertEquals(migrated.list(pc.token), restarted.list(pc.token))
+            assertEquals(old.deviceId, restarted.myUser(old.token).user.id)
         } finally { root.toFile().deleteRecursively() }
     }
 
