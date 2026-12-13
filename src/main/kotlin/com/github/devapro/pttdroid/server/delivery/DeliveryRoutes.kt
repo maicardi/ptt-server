@@ -19,7 +19,7 @@ import java.util.UUID
 
 @Serializable private data class DirectContact(val nickname: String, val mobile: Boolean, val desktop: Boolean,
     val presenceKnown:Boolean,val mobileOnline:Boolean=false,val desktopOnline:Boolean=false,val recentlyOffline:Boolean=false,
-    val dndState:String?=null,val dndSinceMs:Long?=null,val directUnheardCount:Int?=null)
+    val dndState:String?=null,val dndSinceMs:Long?=null,val directUnheardCount:Int?=null, val recipientId:String?=null)
 @Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true, val opus:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
 private class BodyTooLarge : IllegalArgumentException()
@@ -95,7 +95,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                     val (directOnline,directRecent)=liveHub.presence(call.tenant(),now)
                     val recent=store.recentPresence(call.tenant(),now-RecipientPolicy.DEFAULT_GRACE_MS)
                     val unheard=store.directUnheard(call.tenant(),now)
-                    devices.filter { it.id!=actor && it.deviceClass!=null }.groupBy { RecipientPolicy.normalize(it.nickname) }.values.map { group ->
+                    devices.filter { it.id!=actor && it.deviceClass!=null && (devices.firstOrNull { d -> d.id==actor }?.accountId == null || it.accountId != devices.first { d -> d.id==actor }.accountId) }.groupBy { it.accountId ?: RecipientPolicy.normalize(it.nickname) }.values.map { group ->
                         val online=group.filter { it.listening || it.id in directOnline }
                         val reports=online.map { liveHub.dndReport(call.tenant(),it.id,now) }
                         val active=reports.filterNotNull().filter { it.active }
@@ -110,7 +110,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                             presenceKnown=true,mobileOnline=online.any { it.deviceClass==DeviceClass.MOBILE },desktopOnline=online.any { it.deviceClass==DeviceClass.DESKTOP },
                             recentlyOffline=online.isEmpty() && group.any { it.id in recent || it.id in directRecent },
                             dndState=dnd,dndSinceMs=active.mapNotNull { it.since }.minOrNull(),
-                            directUnheardCount=group.flatMap { unheard[it.id].orEmpty() }.toSet().size)
+                            directUnheardCount=group.flatMap { unheard[it.id].orEmpty() }.toSet().size, recipientId=group.first().accountId)
                     }.sortedWith(compareBy<DirectContact>({ if(it.mobileOnline || it.desktopOnline) 0 else if(it.recentlyOffline) 1 else 2 },{RecipientPolicy.normalize(it.nickname)}))
                 }
             }
@@ -123,6 +123,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             val encoded=call.request.headers["X-PTT-Recipient-Encoded"]
             require(encoded==null || encoded.length<=512)
             val recipient=if(encoded!=null) java.net.URLDecoder.decode(encoded, Charsets.UTF_8) else call.request.headers["X-PTT-Recipient"].orEmpty()
+            val recipientId=call.request.headers["X-PTT-Recipient-Id"]?.also { require(UUID.fromString(it).toString()==it) }
             val dest=RecipientPolicy.normalize(recipient)
             require(dest.length in 1..32 && dest.none { it.isISOControl() })
             val created=call.request.headers["X-PTT-Created-Ms"]?.toLongOrNull() ?: throw IllegalArgumentException()
@@ -140,7 +141,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         if(store.status(call.tenant(),actor,id)==null)
                             require(created in (now-store.limits(config).deliveryRetentionDays*86400000L).coerceAtLeast(0)..now+300000)
                         val message=DeliveryMessage(id,call.tenant(),actor,DestinationKind.DIRECT,dest,created,devices.first { it.id==actor }.nickname)
-                        val slots=RecipientPolicy.direct(devices,actor,dest)
+                        val slots=RecipientPolicy.direct(devices,actor,dest,recipientId)
                         // A retry must still ACK if the original snapshot exists, even after a nickname change.
                         if (slots.isEmpty() && store.status(call.tenant(),actor,id)==null && !store.hasDirectReservation(id)) null
                         else store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message),codec)
