@@ -184,3 +184,6 @@
 .member-table .action-cell button{font-size:12px;white-space:normal}
 @media(max-width:740px){.member-table .action-cell{border-top:1px solid var(--line);padding-top:10px}.tenant-user-form>button,.admin-page .invite-form>button{width:100%}}
 @media(max-width:480px){.tenant-user-form,.admin-page .invite-form{grid-template-columns:minmax(0,1fr)}}
+
+/* Tenant permissions belong to users; physical radios have only identity/actions. */
+@media(min-width:741px){.device-table th:nth-child(1){width:70%}.device-table th:last-child{width:30%;min-width:100px}.member-table th:nth-child(1){width:23%}.member-table th:nth-child(2){width:16%}.member-table th:nth-child(3),.member-table th:nth-child(4){width:12%;text-align:center}.member-table th:nth-child(5){width:10%}.member-table th:last-child{width:27%}}
