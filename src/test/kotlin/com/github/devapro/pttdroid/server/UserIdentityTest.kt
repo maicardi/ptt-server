@@ -1,0 +1,131 @@
+package com.github.devapro.pttdroid.server
+
+import com.github.devapro.pttdroid.server.routing.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.*
+
+class UserIdentityTest {
+    private val superToken = "a".repeat(64)
+    private val pin = "006123"
+    private fun config(root: Path) = testConfig(accessToken = "legacy").copy(
+        multiTenantEnabled = true, tenantDataDir = root.toString(), superAdminToken = superToken, adminPassword = pin,
+    )
+
+    @Test fun namedActivationPairingAndRecovery() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("user-identity")
+        try {
+            var now = 100L
+            val store = TenantStore(config(root)) { now }
+            val admin = store.elevate(superToken, pin).token
+            val friends = store.create(superToken, admin, "Friends")
+            val memberships = listOf(Membership(FAMILY_TENANT), Membership(friends.id, TenantRole.ADMIN))
+            val invite = store.createUser(superToken, admin, "Giada", memberships, 2, true)
+            assertEquals(8, invite.invite.code.length)
+            assertEquals(now + 86_400_000, invite.invite.expiresAt)
+            val phone = store.activateUser(invite.invite.code.lowercase().chunked(4).joinToString("-"), "origin")
+            assertEquals("Giada", store.myUser(phone.token).user.name)
+            assertEquals(memberships, store.myUser(phone.token).user.memberships)
+            assertEquals(43, phone.token.length)
+            assertFailsWith<TenantDenied> { store.activateUser(invite.invite.code, "origin") }
+            val pair = store.pairDevice(phone.token)
+            val pc = store.activateUser(pair.code, "origin")
+            assertNotEquals(phone.token, pc.token)
+            assertEquals(invite.userId, store.myUser(pc.token).user.id)
+            assertEquals(2, store.myUser(pc.token).devices.size)
+            assertFailsWith<TenantConflict> { store.pairDevice(phone.token) }
+            val lowered = store.configureUser(superToken, admin, invite.userId, "Giada", memberships, 1, true, false)
+            assertEquals(2, lowered.devices.size)
+            store.revokeOwnDevice(pc.token, phone.deviceId)
+            assertFailsWith<TenantDenied> { store.myUser(phone.token) }
+            assertEquals(1, store.myUser(pc.token).devices.size)
+            store.revokeOwnDevice(pc.token, pc.deviceId)
+            val recovery = store.recoverUser(superToken, admin, invite.userId)
+            val recovered = store.activateUser(recovery.code, "origin")
+            assertEquals(invite.userId, store.myUser(recovered.token).user.id)
+            val restarted = TenantStore(config(root)) { now }
+            assertEquals(invite.userId, restarted.myUser(recovered.token).user.id)
+            val raw = Files.readString(root.resolve("tenants.json"))
+            for (secret in listOf(invite.invite.code, pair.code, phone.token, pc.token, recovery.code, recovered.token)) {
+                assertFalse(raw.contains(secret))
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun noImplicitMergeAndLegacyTokensSurvive() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-legacy")
+        try {
+            val store = TenantStore(config(root))
+            val admin = store.elevate(superToken, pin).token
+            val one = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Giada", null)
+            val two = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Giada", null)
+            val restarted = TenantStore(config(root))
+            assertNotEquals(restarted.myUser(one.token).user.id, restarted.myUser(two.token).user.id)
+            assertEquals(FAMILY_TENANT, restarted.list(one.token).single().tenant.id)
+            val pair = restarted.pairDevice(one.token)
+            val three = restarted.activateUser(pair.code, "origin")
+            assertEquals(restarted.myUser(one.token).user.id, restarted.myUser(three.token).user.id)
+            assertNotEquals(restarted.myUser(two.token).user.id, restarted.myUser(three.token).user.id)
+            assertFailsWith<TenantDenied> { restarted.revokeOwnDevice(three.token, two.deviceId) }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun delegatedInviteIsScopedAndExpires() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-delegation")
+        try {
+            var now = 100L
+            val store = TenantStore(config(root)) { now }
+            val admin = store.elevate(superToken, pin).token
+            val friends = store.create(superToken, admin, "Friends")
+            val child = store.activate(store.issue(superToken, admin, friends.id, TenantRole.ADMIN, false).code, "Child", pin, null)
+            val delegated = store.elevate(child.token, pin).token
+            assertFailsWith<TenantDenied> { store.inviteNamedUser(child.token, delegated, FAMILY_TENANT, "Forbidden") }
+            val invite = store.inviteNamedUser(child.token, delegated, friends.id, "Giada")
+            val guest = store.activateUser(invite.invite.code, "origin")
+            assertEquals(listOf(Membership(friends.id)), store.myUser(guest.token).user.memberships)
+            val expiring = store.inviteNamedUser(child.token, delegated, friends.id, "Luca")
+            now += 86_400_000
+            assertFailsWith<TenantDenied> { store.activateUser(expiring.invite.code, "origin") }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun guestAccessStartsOnlyOnRedemptionAndIsSingleUse() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-guest")
+        try {
+            var now = 100L
+            val store = TenantStore(config(root)) { now }
+            val admin = store.elevate(superToken, pin).token
+            val issued = store.issueGuest(superToken, admin, FAMILY_TENANT, "Guest", GuestDestination.CHANNEL, "1", 1, shortCode = true)
+            assertEquals(8, issued.token.length)
+            assertTrue(issued.invite.pending)
+            assertFailsWith<TenantDenied> { store.guestInfo(issued.token) }
+            now += 3_600_000
+            val access = store.activateGuest(issued.token, "origin")
+            assertFalse(access.invite.pending)
+            assertEquals(now + 3_600_000, access.invite.expiresAt)
+            assertEquals(43, access.token.length)
+            assertFailsWith<TenantDenied> { store.activateGuest(issued.token, "origin") }
+            assertEquals(access.invite.id, store.guestInfo(access.token).id)
+            now += 3_600_000
+            assertFailsWith<TenantDenied> { store.guestInfo(access.token) }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun normalizationAndGlobalThrottle() {
+        assertEquals("K7MR9X4T", ActivationCodes.normalize("k7mr-9x4t"))
+        assertNull(ActivationCodes.normalize("O7MR9X4T"))
+        val codes = ActivationCodes(superToken)
+        val (raw, digest) = codes.issue(emptySet())
+        assertEquals(digest, codes.digest(raw))
+        assertNotEquals(digest, ActivationCodes("b".repeat(64)).digest(raw))
+        val throttle = ActivationThrottle(perOrigin = 2, globalLimit = 3)
+        throttle.failure("a", 0); throttle.failure("a", 0)
+        assertFailsWith<TenantDenied> { throttle.check("a", 0) }
+        throttle.check("b", 0)
+        throttle.failure("b", 0)
+        assertFailsWith<TenantDenied> { throttle.check("c", 0) }
+        throttle.check("c", 60_000)
+    }
+}
