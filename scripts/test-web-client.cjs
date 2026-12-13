@@ -70,7 +70,7 @@ const {chromium} = require("playwright");
         await request("/api/v4/me","GET",undefined,{"X-PTT-Token":pairedToken},403);
         await paired.context().close();
 
-        const bob=await newPage();await activate(bob,second.invite.code);
+        let bob=await newPage();await activate(bob,second.invite.code);
         await bob.waitForFunction(()=>document.querySelector("#target").options.length>0);
         const bobToken=await bob.evaluate(()=>localStorage.getItem("wt.guest.session.v4"));
         async function connect(p){await p.locator("#connect").click();await p.locator("#status").filter({hasText:"Connesso"}).waitFor({timeout:20000});await p.locator("#ptt").isEnabled()}
@@ -81,6 +81,11 @@ const {chromium} = require("playwright");
         await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
         await sleep(600);await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
         await bob.locator("#connect").click();
+        // A disconnected tab can still have an already-started HTTP sync.
+        // Close the page entirely to exercise a genuinely offline recipient,
+        // keeping its browser context (credentials and IndexedDB) for recovery.
+        const bobContext=bob.context();
+        await bob.close();
 
         // Direct delivery via the actual browser socket and persistent journal.
         await alice.reload();await alice.locator("#identity").filter({hasText:"Browser Alice"}).waitFor();await alice.waitForFunction(()=>document.querySelector("#target").options.length>0);
@@ -91,13 +96,20 @@ const {chromium} = require("playwright");
         await alice.locator("#ptt").click();await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
         await sleep(850);await alice.locator("#ptt").click();
         await alice.waitForFunction(async()=>{const owner=profileForTest();return owner&&(await WTAccount.list(owner)).some(r=>r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent);function profileForTest(){return typeof profile==="object"?profile?.devices.find(d=>d.current)?.id:null}},{},{timeout:20000});
+        const sent=await alice.evaluate(async()=>{const owner=profile.devices.find(d=>d.current).id;return (await WTAccount.list(owner)).find(r=>r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent)?.id});
+        assert.ok(sent,"direct message ID missing from browser outbox");
+        const sentStatus=await request("/api/v3/tenants/family/delivery/sent/"+sent,"GET",undefined,{"X-PTT-Token":firstToken});
+        assert.ok(sentStatus.slots.some(s=>s.slot==="DESKTOP"&&s.deliveredAt==null),"offline slot missing or prematurely acknowledged: "+JSON.stringify(sentStatus));
         const pending=await request("/api/v3/tenants/family/delivery/pending","GET",undefined,{"X-PTT-Token":bobToken});
-        assert.ok(pending.some(r=>r.kind==="DIRECT"),"browser message not retained for offline recipient");
+        assert.ok(pending.some(r=>r.kind==="DIRECT"&&r.id===sent),"browser message not retained for offline recipient: "+JSON.stringify({status:sentStatus,pending:pending.map(r=>({id:r.id,kind:r.kind,slot:r.slot}))}));
         await alice.locator("#connect").click();
+        bob=await bobContext.newPage();bob.on("pageerror",e=>errors.push(String(e)));
+        await bob.goto(origin+"/guest/");await bob.locator("#identity").filter({hasText:"Browser Bob"}).waitFor();
+        await bob.waitForFunction(()=>document.querySelector("#target").options.length>0);
         await connect(bob);
         await bob.waitForFunction(()=>document.querySelector("#history").textContent.includes("↓"),{},{timeout:20000});
         await bob.locator("#history > div").filter({hasText:"↓"}).first().getByRole("button").click();
-        await bob.waitForFunction(async()=>{const owner=profile?.devices.find(d=>d.current)?.id;return owner&&(await WTAccount.list(owner)).some(r=>r.direction==="IN"&&r.read)},{},{timeout:20000});
+        await bob.waitForFunction(async()=>{const owner=profile?.devices.find(d=>d.current)?.id;return owner&&(await WTAccount.list(owner)).some(r=>r.direction==="IN"&&r.kind==="DIRECT"&&r.read)},{},{timeout:20000});
         await bob.locator("#connect").click();
 
         const visitor=await newPage();await activate(visitor,guest.token);
