@@ -192,6 +192,21 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             } ?: return@put
             call.respond(result)
         }
+        post("/users/{userId}/merge") {
+            val source=call.parameters["userId"].orEmpty()
+            val result=call.webAccess("user_merge",source) { token,session ->
+                store.mergeUsers(token,session,source,call.body<Rename>().name)
+            } ?: return@post
+            call.respond(result)
+        }
+        delete("/users/{userId}/devices/{deviceId}") {
+            val id=call.parameters["userId"].orEmpty()
+            val device=call.parameters["deviceId"].orEmpty()
+            call.webAccess("user_device_revoke","$id/$device") { token,session ->
+                store.revokeUserDevice(token,session,id,device)
+            } ?: return@delete
+            call.respond(HttpStatusCode.NoContent)
+        }
         post("/users/{userId}/invite") {
             val id=call.parameters["userId"].orEmpty()
             val result=call.webAccess("user_recover",id) { token,session -> store.recoverUser(token,session,id) } ?: return@post
