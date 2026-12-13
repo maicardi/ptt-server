@@ -33,7 +33,7 @@ const WTAccount=(()=>{
             const prefix=row.codec==="opus"?"/opus":"";
             const dest=row.kind==="DIRECT"?"/direct/":"/group/"+encodeURIComponent(row.destination)+"/";
             const headers={"X-PTT-Created-Ms":String(row.createdAt),"X-PTT-SHA256":row.sha256,"Content-Type":"application/octet-stream"};
-            if(row.kind==="DIRECT")headers["X-PTT-Recipient-Encoded"]=encodeURIComponent(row.destination);
+            if(row.kind==="DIRECT"){headers["X-PTT-Recipient-Encoded"]=encodeURIComponent(row.destination);if(row.recipientId)headers["X-PTT-Recipient-Id"]=row.recipientId}
             try{
                 const r=await request(token,base(row.tenant)+prefix+dest+encodeURIComponent(row.id),"PUT",row.audio,headers);
                 const ack=await r.json();if(ack.id!==row.id||ack.sha256!==row.sha256)throw Error("Invalid acknowledgement");
