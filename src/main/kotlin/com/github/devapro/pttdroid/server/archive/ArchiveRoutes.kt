@@ -293,7 +293,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             }
             delete("/devices/{deviceId}") {
                 val id=call.tenantId(); val device=call.deviceId()
-                call.webAccess("member_revoke","$id/$device") { token,session -> store.revoke(token,session,id,device) } ?: return@delete
+                call.webAccess("device_revoke","$id/$device") { token,session -> store.revokeTenantDevice(token,session,id,device) } ?: return@delete
                 call.respond(HttpStatusCode.NoContent)
             }
             get("/guests") {
@@ -331,6 +331,14 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                     val r=call.body<AddTenantUserRequest>()
                     store.addUserToTenant(token,session,id,r.userId,r.role,r.mayInvite,r.mayMultiRx)
                 } ?: return@post
+                call.respond(result)
+            }
+            put("/users/{userId}") {
+                val id=call.tenantId(); val user=call.parameters["userId"].orEmpty()
+                val result=call.webAccess("user_membership_configure","$id/$user") { token,session ->
+                    val r=call.body<TenantUserPermissionsRequest>()
+                    store.configureTenantUser(token,session,id,user,r.role,r.mayInvite,r.mayMultiRx)
+                } ?: return@put
                 call.respond(result)
             }
             delete("/users/{userId}") {
