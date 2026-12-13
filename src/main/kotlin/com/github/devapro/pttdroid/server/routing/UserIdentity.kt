@@ -32,6 +32,18 @@ internal data class UserInfo(
 )
 
 @Serializable
+internal data class UserMergeRequest(
+    val sourceIds: List<String>,
+    val name: String,
+    val memberships: List<Membership>,
+    val maxDevices: Int? = 3,
+    val selfPair: Boolean = true,
+    val suspended: Boolean = false,
+)
+
+internal class UserMergeConflict(val reason: String) : RuntimeException(reason)
+
+@Serializable
 internal data class UserActivationInvite(
     val id: String,
     val userId: String,
