@@ -100,12 +100,12 @@ const {chromium} = require("playwright");
         assert.ok(await bob.evaluate(()=>!micTestSession&&!ws),"local mic test leaked a radio connection");
         assert.equal(await bob.locator("#forcePcm").count(),0,"unsafe codec selection exposed");
         await connect(bob);
-        assert.equal(await bob.evaluate(()=>groupProtocol),1);
+        assert.equal(await bob.evaluate(()=>groupProtocol),2);assert.equal(await bob.evaluate(()=>opusCap),true);
         await bob.locator("#dnd").click();assert.equal(await bob.locator("#dnd").getAttribute("aria-pressed"),"true");assert.ok(await bob.locator("#ptt").isDisabled());
         await bob.locator("#dnd").click();assert.ok(await bob.locator("#ptt").isEnabled());
         await bob.locator("#toggle").click();assert.equal(await bob.locator("#toggle").getAttribute("aria-pressed"),"true");
         await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
-        await sleep(600);assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"PCM PTT captured silence");await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
+        await sleep(600);assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"Group PTT captured silence");await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
         await bob.locator("#connect").click();
         // A disconnected tab can still have an already-started HTTP sync.
         // Close the page entirely to exercise a genuinely offline recipient,
@@ -133,11 +133,11 @@ const {chromium} = require("playwright");
         assert.equal(await alice.locator("#forcePcm").count(),0);
         // Both normal hold-to-talk and toggle must use compatible audio, even when WebCodecs exists.
         for(const mode of ["toggle","hold"]){
-        const codec="pcm16le";
+        const codec="opus";
         transmittedId=null;
         await connect(alice);
         assert.equal(await alice.evaluate(()=>directCodec),codec,"wrong negotiated direct codec");
-        assert.equal(await alice.evaluate(()=>opusCap),false,"incompatible Opus must not be advertised");
+        assert.equal(await alice.evaluate(()=>opusCap),true,"reference browser must advertise verified Opus");
         if((await alice.locator("#toggle").getAttribute("aria-pressed")==="true")!==(mode==="toggle"))await alice.locator("#toggle").click();
         if(mode==="toggle")await alice.locator("#ptt").click();else{await alice.locator("#ptt").hover();await alice.mouse.down()}
         await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
@@ -208,7 +208,7 @@ const {chromium} = require("playwright");
         }
         await bob.locator("#connect").click();
 
-        const visitor=await newPage();await activate(visitor,guest.token);
+        const visitor=await newPage();await visitor.addInitScript(()=>{globalThis.AudioEncoder=undefined});await activate(visitor,guest.token);
         assert.equal(await visitor.locator("#identity").textContent(),"Guest Test");
         assert.ok(await visitor.locator("#accountControls").isHidden());
         assert.ok(await visitor.locator("#accountExtras").isHidden());
