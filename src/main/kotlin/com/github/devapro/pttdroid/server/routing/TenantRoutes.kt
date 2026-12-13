@@ -31,6 +31,7 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable internal data class UserConfigureRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true, val suspended: Boolean = false)
 @Serializable internal data class NamedTenantInviteRequest(val name: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
 @Serializable internal data class AddTenantUserRequest(val userId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
+@Serializable internal data class TenantUserPermissionsRequest(val role: TenantRole, val mayInvite: Boolean, val mayMultiRx: Boolean)
 @Serializable private data class UserActivationRequest(val code: String)
 @Serializable internal data class GuestCreateRequest(val name: String, val kind: GuestDestination, val destination: String, val hours: Long)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
@@ -125,6 +126,12 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
             call.checked {
                 val r = call.body<AddTenantUserRequest>()
                 call.respond(store.addUserToTenant(call.token(), call.adminSession(), call.id(), r.userId, r.role, r.mayInvite, r.mayMultiRx))
+            }
+        }
+        put("/tenants/{tenantId}/users/{userId}") {
+            call.checked {
+                val r = call.body<TenantUserPermissionsRequest>()
+                call.respond(store.configureTenantUser(call.token(), call.adminSession(), call.id(), call.parameters["userId"].orEmpty(), r.role, r.mayInvite, r.mayMultiRx))
             }
         }
         delete("/tenants/{tenantId}/users/{userId}") {
