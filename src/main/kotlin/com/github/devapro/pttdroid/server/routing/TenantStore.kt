@@ -398,6 +398,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         if (existing?.memberships?.any { it.tenantId == t.id } == true) throw TenantConflict()
         if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
         val issued = existingToken ?: secret()
+        if (existing == null && data.users.any { !it.legacy && it.name.equals(name.trim(), ignoreCase = true) && it.memberships.any { m -> m.tenantId == t.id } }) throw TenantConflict()
         val d = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(issued), if (pin.isEmpty()) "" else verifier(pin), emptyList())
         val memberships = d.memberships + Membership(t.id, i.role, i.mayInvite)
         val count = if (existing == null) 1 else devicesFor(userFor(existing)).size
@@ -491,7 +492,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         mutate(data.copy(userInvites = data.userInvites.filter { it.expiresAt > clock() } + record), a, "", "device_pair_issue")
         issued
     }
-    suspend fun activateUser(raw: String, origin: String): ActivatedDevice = lock.withLock {
+    suspend fun activateUser(raw: String, origin: String, browser: Boolean = false): ActivatedDevice = lock.withLock {
         val now = clock()
         activationThrottle.check(origin, now)
         val code = ActivationCodes.normalize(raw)
@@ -512,7 +513,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         requireDeviceCapacity(u)
         val issued = secret()
-        val d = DeviceRecord(UUID.randomUUID().toString(), u.name, hash(issued), "", u.memberships, userId = u.id)
+        val d = DeviceRecord(UUID.randomUUID().toString(), u.name, hash(issued), "", u.memberships, description = if (browser) DeviceDescription("Web") else null, userId = u.id)
         // Explicit pairing/recovery is the only way to adopt a migrated legacy identity.
         val next = data.copy(users = data.users.map { if (it.id == u.id) it.copy(legacy = false) else it },
             devices = data.devices.map { if ((it.userId ?: it.id) == u.id) it.copy(userId = u.id) else it } + d,
@@ -520,6 +521,23 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         mutate(next, d.id, "", "device_activate")
         ActivatedDevice(d.id, issued)
     }
+    suspend fun activateBrowser(raw: String, origin: String): BrowserActivation {
+        // Code allocation is shared across both namespaces. Redemption still uses
+        // the authority lock and rechecks the credential before consuming it.
+        val isGuest = lock.withLock {
+            activationThrottle.check(origin, clock())
+            val digest = ActivationCodes.normalize(raw)?.let { activationCodes.digest(it) }
+            digest != null && data.guests.any { it.active(clock()) && it.activationHash != null && secretEquals(it.activationHash, digest) }
+        }
+        return if (isGuest) {
+            val guest = activateGuest(raw, origin)
+            BrowserActivation("GUEST", guest.token)
+        } else {
+            val user = activateUser(raw, origin, browser = true)
+            BrowserActivation("USER", user.token, user.deviceId)
+        }
+    }
+
     suspend fun configureUser(token: String, session: String, userId: String, name: String, memberships: List<Membership>, maxDevices: Int?, selfPair: Boolean, suspended: Boolean): UserInfo = lock.withLock {
         val a = superAdmin(token, session)
         require(maxDevices == null || maxDevices in 1..1000)
@@ -579,6 +597,7 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         if (data.devices.count { d -> d.memberships.any { it.tenantId == id } } >= t.maxDevices) throw TenantConflict()
         val radioToken = existingToken ?: secret()
+        if (existing == null && data.users.any { !it.legacy && it.name.equals(name.trim(), ignoreCase = true) && it.memberships.any { m -> m.tenantId == id } }) throw TenantConflict()
         val device = existing ?: DeviceRecord(UUID.randomUUID().toString(), name.trim(), hash(radioToken), "", emptyList())
         val memberships = device.memberships + Membership(id, TenantRole.MEMBER)
         val count = if (existing == null) 1 else devicesFor(userFor(existing)).size
