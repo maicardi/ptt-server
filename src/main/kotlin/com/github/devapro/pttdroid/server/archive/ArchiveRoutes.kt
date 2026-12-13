@@ -276,6 +276,14 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 } ?: return@post
                 call.respond(result)
             }
+            post("/guest-invites") {
+                val id=call.tenantId()
+                val result=call.webAccess("guest_invite",id) { token,session ->
+                    val req=call.body<WebGuest>()
+                    store.issueGuest(token,session,id,req.name,req.kind,req.destination,req.hours,shortCode=true)
+                } ?: return@post
+                call.respond(result)
+            }
             delete("/guests/{guestId}") {
                 val id=call.tenantId(); val guest=call.parameters["guestId"].orEmpty()
                 call.webAccess("guest_revoke","$id/$guest") { token,session -> store.revokeGuest(token,session,id,guest) } ?: return@delete
