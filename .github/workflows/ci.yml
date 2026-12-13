@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery', 'feature/v2.4.0-user-identity', 'feature/v2.4.1-admin-web', 'feature/v2.4.2-invitations']
+    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery', 'feature/v2.4.0-user-identity', 'feature/v2.4.1-admin-web', 'feature/v2.4.2-invitations', 'feature/v2.4.3-web-opus']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -37,7 +37,7 @@ jobs:
         run: python3 scripts/test-tenant-migration.py
 
       - name: Validate browser JavaScript
-        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations'
+        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus'
         run: |
           node --check src/main/resources/guest/app.js
           node --check src/main/resources/guest/audio.js
@@ -47,11 +47,15 @@ jobs:
           if [ -f src/main/resources/guest/sw.js ]; then node --check src/main/resources/guest/sw.js; fi
 
       - name: Admin browser regression
-        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations'
+        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus'
         run: |
           npm install --prefix "$RUNNER_TEMP/admin-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/admin-browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-admin-ui.cjs
+          if [ "$GITHUB_REF" = "refs/heads/feature/v2.4.3-web-opus" ]; then
+            export WT_OPUS_INTEROP_DIR="$RUNNER_TEMP/opus-interop"
+            echo "WT_OPUS_INTEROP_DIR=$WT_OPUS_INTEROP_DIR" >> "$GITHUB_ENV"
+          fi
           if [ -f scripts/test-guest-opus.cjs ]; then NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-guest-opus.cjs; fi
 
       - name: Build, test and prepare runtime distribution
@@ -71,8 +75,12 @@ jobs:
           test -x build/install/PTTdroidServer/bin/PTTdroidServer
           tar -C build/install -cf "$RUNNER_TEMP/ptt-server-runtime.tar" PTTdroidServer
 
+      - name: Decode native Concentus fixture in Chromium
+        if: always() && github.ref == 'refs/heads/feature/v2.4.3-web-opus'
+        run: NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-guest-opus.cjs --decode-native
+
       - name: Registered browser and PWA integration with real server
-        if: github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations'
+        if: github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus'
         run: NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-web-client.cjs
 
       - name: Upload tested runtime for Docker packaging
