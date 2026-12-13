@@ -2,7 +2,7 @@
 /* Raw WebCodecs Opus with the same 40 ms packet contract as Android/Desktop.
  * Probe actual encoding AND decoding before advertising protocol v2. */
 const GuestOpus=(()=>{
-    const encoderConfig={codec:"opus",sampleRate:48000,numberOfChannels:1,bitrate:24000,bitrateMode:"variable",
+    const encoderConfig={codec:"opus",sampleRate:16000,numberOfChannels:1,bitrate:24000,bitrateMode:"variable",
         opus:{format:"opus",frameDuration:40000,signal:"voice",application:"voip",usedtx:false,useinbandfec:false}};
     const decoderConfig={codec:"opus",sampleRate:48000,numberOfChannels:1};
     function samples(p){
@@ -34,11 +34,10 @@ const GuestOpus=(()=>{
         }
         push(buffer){
             if(this.flushing||this.failed||this.codec.encodeQueueSize>16||buffer.byteLength!==1280)throw Error("Opus encoder unavailable");
-            const v=new DataView(buffer),pcm=new Float32Array(1920);
-            // The worklet produces 16 kHz. WebCodecs implementations commonly require 48 kHz.
-            for(let i=0;i<640;i++){const a=v.getInt16(i*2,true)/32768,b=i<639?v.getInt16(i*2+2,true)/32768:a;
-                pcm[i*3]=a;pcm[i*3+1]=(2*a+b)/3;pcm[i*3+2]=(a+2*b)/3}
-            const data=new AudioData({format:"f32-planar",sampleRate:48000,numberOfFrames:1920,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
+            const v=new DataView(buffer),pcm=new Float32Array(640);
+            // Match the native 16 kHz voice input; avoid unnecessary upsampling.
+            for(let i=0;i<640;i++)pcm[i]=v.getInt16(i*2,true)/32768;
+            const data=new AudioData({format:"f32-planar",sampleRate:16000,numberOfFrames:640,numberOfChannels:1,timestamp:this.count*40000,data:pcm});
             this.count++;try{this.codec.encode(data)}finally{data.close()}
         }
         async finish(){this.flushing=true;await this.codec.flush();if(this.failed||this.emitted<this.count||this.emitted>this.count+(this.count>0?1:0))throw Error("Incomplete Opus encoding")}
