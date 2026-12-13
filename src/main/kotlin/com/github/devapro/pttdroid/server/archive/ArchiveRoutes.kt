@@ -174,6 +174,15 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
 
     val telegram=com.github.devapro.pttdroid.server.admin.TelegramSettings(java.nio.file.Path.of(config.tenantDataDir),config.superAdminToken)
     route("/admin/api") {
+        get("/user-invites") {
+            val result=call.webAccess { token,session -> store.allUserInvites(token,session) } ?: return@get
+            call.respond(result)
+        }
+        delete("/user-invites/{inviteId}") {
+            val id=call.parameters["inviteId"].orEmpty()
+            call.webAccess("user_invite_revoke",id) { token,session -> store.cancelUserInvite(token,session,id) } ?: return@delete
+            call.respond(HttpStatusCode.NoContent)
+        }
         get("/users") {
             val result=call.webAccess { token,session -> store.allUsers(token,session) } ?: return@get
             call.respond(result)
@@ -295,7 +304,7 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 val id=call.tenantId()
                 val result=call.webAccess("guest_create",id) { token,session ->
                     val req=call.body<WebGuest>()
-                    store.issueGuest(token,session,id,req.name,req.kind,req.destination,req.hours)
+                    store.issueGuest(token,session,id,req.name,req.kind,req.destination,req.hours,shortCode=true)
                 } ?: return@post
                 call.respond(result)
             }
@@ -312,6 +321,25 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
                 call.webAccess("guest_revoke","$id/$guest") { token,session -> store.revokeGuest(token,session,id,guest) } ?: return@delete
                 call.respond(HttpStatusCode.NoContent)
             }
+            get("/users") {
+                val result=call.webAccess { token,session -> store.tenantUsers(token,session,call.tenantId()) } ?: return@get
+                call.respond(result)
+            }
+            post("/users") {
+                val id=call.tenantId()
+                val result=call.webAccess("user_membership_add",id) { token,session ->
+                    val r=call.body<AddTenantUserRequest>()
+                    store.addUserToTenant(token,session,id,r.userId,r.role,r.mayInvite,r.mayMultiRx)
+                } ?: return@post
+                call.respond(result)
+            }
+            delete("/users/{userId}") {
+                val id=call.tenantId(); val user=call.parameters["userId"].orEmpty()
+                call.webAccess("user_membership_remove","$id/$user") { token,session ->
+                    store.removeUserFromTenant(token,session,id,user)
+                } ?: return@delete
+                call.respond(HttpStatusCode.NoContent)
+            }
             get("/invites") {
                 val result=call.webAccess { token,session -> store.invites(token,session,call.tenantId()) } ?: return@get
                 call.respond(result)
@@ -319,8 +347,8 @@ internal fun Route.archiveRoutes(config: ServerConfig, store: TenantStore, servi
             post("/invites") {
                 val id=call.tenantId()
                 val result=call.webAccess("invite_create",id) { token,session ->
-                    val req=call.body<WebInvite>()
-                    store.issue(token,session,id,req.role,req.mayInvite)
+                    val req=call.body<NamedTenantInviteRequest>()
+                    store.inviteNamedUser(token,session,id,req.name,req.role,req.mayInvite,req.mayMultiRx)
                 } ?: return@post
                 call.respond(result)
             }
