@@ -49,7 +49,22 @@ const {chromium} = require("playwright");
         browser=await chromium.launch({headless:true,args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-file-for-fake-audio-capture="+inputWav]});
         const errors=[];
         async function newPage(){const context=await browser.newContext({locale:"it-IT",permissions:["microphone"]});const p=await context.newPage();p.on("pageerror",e=>errors.push(String(e)));return p}
-        async function activate(p,code){await p.goto(origin+"/guest/");await p.locator("#activation").waitFor();await p.locator("#code").fill(code);await p.locator("#activate").click();await p.locator("#radio").waitFor();await p.locator("#activation").waitFor({state:"hidden"})}
+        async function activate(p,code){
+            await p.goto(origin+"/guest/");
+            await p.locator("#activation").waitFor();
+            assert.ok(await p.locator("#radio").isHidden(),"radio visible before authentication");
+            await p.locator("#code").fill(code);
+            await p.locator("#activate").click();
+            await p.locator("#radio").waitFor();
+            await p.locator("#activation").waitFor({state:"hidden"});
+            // Visibility is the readiness contract: no further delay is allowed
+            // before the authenticated identity is available.
+            assert.ok((await p.locator("#identity").textContent()).trim(),"radio exposed before identity loaded");
+            if(await p.locator("#accountControls").isVisible()){
+                const initialized=await p.evaluate(()=>!!profile&&document.querySelector("#tenant").options.length>0&&document.querySelector("#target").options.length>0);
+                assert.ok(initialized,"radio exposed before tenant/channel initialization");
+            }
+        }
         const alice=await newPage();await activate(alice,first.invite.code.toLowerCase().replace(/(.{4})/,"$1-"));
         assert.equal(await alice.locator("#identity").textContent(),"Browser Alice");
         await alice.locator("#accountControls").waitFor();
