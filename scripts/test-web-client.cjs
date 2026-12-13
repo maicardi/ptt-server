@@ -9,6 +9,10 @@ const {chromium} = require("playwright");
 
 (async()=>{
     const root=fs.mkdtempSync(path.join(os.tmpdir(),"wt-web-e2e-"));
+    // Deterministic non-silent input, so valid but muted Opus/PCM cannot pass.
+    const wav=Buffer.alloc(44+48000*2*5);wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(48000,24);wav.writeUInt32LE(96000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(wav.length-44,40);
+    for(let i=0;i<48000*5;i++)wav.writeInt16LE(Math.round(6500*Math.sin(2*Math.PI*440*i/48000)),44+i*2);
+    const inputWav=path.join(root,"mic.wav");fs.writeFileSync(inputWav,wav);
     const listener=net.createServer();
     await new Promise(resolve=>listener.listen(0,"127.0.0.1",resolve));
     const port=listener.address().port;
@@ -42,7 +46,7 @@ const {chromium} = require("playwright");
         const issue=async(name,role="MEMBER")=>request("/api/v4/super/users","POST",{name,memberships:[{tenantId:"family",role}],maxDevices:3,selfPair:true},superHeaders);
         const first=await issue("Browser Alice","ADMIN"),second=await issue("Browser Bob");
         const guest=await request("/api/v4/tenants/family/guest-invites","POST",{name:"Guest Test",kind:"CHANNEL",destination:"1",hours:1},superHeaders);
-        browser=await chromium.launch({headless:true,args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+        browser=await chromium.launch({headless:true,args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-file-for-fake-audio-capture="+inputWav]});
         const errors=[];
         async function newPage(){const context=await browser.newContext({locale:"it-IT",permissions:["microphone"]});const p=await context.newPage();p.on("pageerror",e=>errors.push(String(e)));return p}
         async function activate(p,code){await p.goto(origin+"/guest/");await p.locator("#activation").waitFor();await p.locator("#code").fill(code);await p.locator("#activate").click();await p.locator("#radio").waitFor();await p.locator("#activation").waitFor({state:"hidden"})}
@@ -74,12 +78,19 @@ const {chromium} = require("playwright");
         await bob.waitForFunction(()=>document.querySelector("#target").options.length>0);
         const bobToken=await bob.evaluate(()=>localStorage.getItem("wt.guest.session.v4"));
         async function connect(p){await p.locator("#connect").click();await p.locator("#status").filter({hasText:"Connesso"}).waitFor({timeout:20000});await p.locator("#ptt").isEnabled()}
+        await bob.locator("#micSettings summary").click();
+        await bob.locator("#micTest").click();
+        await bob.locator("#micStatus").filter({hasText:"Segnale microfonico rilevato"}).waitFor({timeout:15000});
+        assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>=30),"local microphone test has no measurable signal");
+        assert.ok(await bob.evaluate(()=>!micTestSession&&!ws),"local mic test leaked a radio connection");
+        await bob.locator("#forcePcm").check();
         await connect(bob);
+        assert.equal(await bob.evaluate(()=>groupProtocol),1);
         await bob.locator("#dnd").click();assert.equal(await bob.locator("#dnd").getAttribute("aria-pressed"),"true");assert.ok(await bob.locator("#ptt").isDisabled());
         await bob.locator("#dnd").click();assert.ok(await bob.locator("#ptt").isEnabled());
         await bob.locator("#toggle").click();assert.equal(await bob.locator("#toggle").getAttribute("aria-pressed"),"true");
         await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
-        await sleep(600);await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
+        await sleep(600);assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"PCM PTT captured silence");await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
         await bob.locator("#connect").click();
         // A disconnected tab can still have an already-started HTTP sync.
         // Close the page entirely to exercise a genuinely offline recipient,
@@ -105,7 +116,7 @@ const {chromium} = require("playwright");
         await connect(alice);
         await alice.locator("#toggle").click();
         await alice.locator("#ptt").click();await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
-        await sleep(850);await alice.locator("#ptt").click();
+        await sleep(850);assert.ok(await alice.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"direct PTT captured silence");await alice.locator("#ptt").click();
         const sent=transmittedId;
         assert.match(sent||"",/^[0-9a-f-]{36}$/,"direct start frame did not carry a message ID");
         const senderDevice=profile.devices.find(d=>d.current).id;
@@ -123,6 +134,12 @@ const {chromium} = require("playwright");
         assert.ok(sentStatus.slots.some(s=>s.slot==="DESKTOP"&&s.deliveredAt==null),"offline slot missing or prematurely acknowledged: "+JSON.stringify(sentStatus));
         const pending=await request("/api/v3/tenants/family/delivery/pending","GET",undefined,{"X-PTT-Token":bobToken});
         assert.ok(pending.some(r=>r.kind==="DIRECT"&&r.id===sent),"browser message not retained for offline recipient: "+JSON.stringify({status:sentStatus,pending:pending.map(r=>({id:r.id,kind:r.kind,slot:r.slot}))}));
+        const pendingDirect=pending.find(r=>r.id===sent&&r.kind==="DIRECT");
+        const audioResponse=await fetch(origin+"/api/v3/tenants/family/delivery/messages/"+sent+"/"+encodeURIComponent(pendingDirect.slot)+"/audio",{headers:{"X-PTT-Token":bobToken}});
+        assert.equal(audioResponse.status,200);
+        const pcm=Buffer.from(await audioResponse.arrayBuffer());let energy=0;
+        for(let i=0;i+1<pcm.length;i+=2){const n=pcm.readInt16LE(i)/32768;energy+=n*n}
+        assert.ok(Math.sqrt(energy/(pcm.length/2))>0.01,"server-decoded transmitted audio is silent");
         await alice.locator("#connect").click();
         bob=await bobContext.newPage();bob.on("pageerror",e=>errors.push(String(e)));
         await bob.goto(origin+"/guest/");await bob.locator("#identity").filter({hasText:"Browser Bob"}).waitFor();
