@@ -41,10 +41,11 @@ const WTAccount=(()=>{
             }catch(e){if(e.message==="403")throw e;/* retain for retry, never claim accepted */}
         }
     }
-    async function download(owner,token,tenant,opus){
+    async function download(owner,token,tenant,opus,active=()=>true){
         const headers=opus?{"X-PTT-Delivery-Opus":"1"}:{};
         const prefix=base(tenant),rows=await(await request(token,prefix+"/pending","GET",undefined,headers)).json();
         for(const m of rows){
+            if(!active())return;
             const key=[owner,tenant,m.id,m.slot].join(":"),path=prefix+"/messages/"+encodeURIComponent(m.id)+"/"+encodeURIComponent(m.slot);
             let row=await get(key);
             if(!row){
@@ -54,6 +55,7 @@ const WTAccount=(()=>{
                 row={...m,key,owner,tenant,direction:"IN",audio,read:false};
                 await put(row);
             }
+            if(!active())return;
             await request(token,path+"/ack","POST",undefined,{"X-PTT-SHA256":row.sha256});
         }
     }
