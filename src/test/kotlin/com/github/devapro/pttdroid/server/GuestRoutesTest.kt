@@ -54,7 +54,13 @@ class GuestRoutesTest {
                     setBody("""{"name":"Guest","kind":"CHANNEL","destination":"3","hours":1}""")
                 }
                 assertEquals(200, issue.status.value)
-                val issued = ProtocolJson.decodeFromString<IssuedGuestInvite>(issue.bodyAsText())
+                val pending = ProtocolJson.decodeFromString<IssuedGuestInvite>(issue.bodyAsText())
+                assertEquals(8,pending.token.length)
+                val redeemed=c.post("/api/v4/guest/activate") {
+                    contentType(ContentType.Application.Json);setBody("""{"code":"${pending.token}"}""")
+                }
+                assertEquals(200,redeemed.status.value)
+                val issued = ProtocolJson.decodeFromString<IssuedGuestInvite>(redeemed.bodyAsText())
                 assertEquals(200, c.get("/guest/api/status") { header(GUEST_HEADER, issued.token) }.status.value)
                 assertEquals(403, c.get("/api/v3/tenants") { header(TOKEN_HEADER, issued.token) }.status.value)
                 assertFalse(c.get(path) { header(HttpHeaders.Cookie, cookies) }.bodyAsText().contains(issued.token))
