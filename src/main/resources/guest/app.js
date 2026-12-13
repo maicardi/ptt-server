@@ -94,7 +94,7 @@ async function playHistory(row){
     if(!permanent||dnd||!ready||busy||held||finishing||polling||!ctx||document.hidden)return;polling=true;const g=generation;try{const end=row.codec==="opus"?await playEncoded(row.audio):play(row.audio);if(!end)return;while(ctx&&ctx.currentTime<end&&g===generation&&!document.hidden&&!dnd)await new Promise(r=>setTimeout(r,150));if(g===generation&&!document.hidden&&!dnd&&row.direction==="IN"){await WTAccount.listened(token,row);await refreshHistory()}}catch{status("error")}finally{polling=false}
 }
 async function syncAccount(){
-    if(!permanent||!deliveryEnabled||!owner||!tenant||journalBusy)return;journalBusy=true;const currentOwner=owner,currentToken=token,currentTenant=tenant;try{await WTAccount.flush(currentOwner,currentToken);await WTAccount.download(currentOwner,currentToken,currentTenant,opusCap);if(owner===currentOwner)await refreshHistory()}catch(e){if(e.message==="403"){status("invalid");stop(false)}}finally{journalBusy=false}
+    if(!permanent||!deliveryEnabled||!owner||!tenant||journalBusy||!ws)return;journalBusy=true;const currentOwner=owner,currentToken=token,currentTenant=tenant,g=generation,currentOpus=opusCap;const active=()=>g===generation&&owner===currentOwner&&token===currentToken&&!!ws;try{await WTAccount.flush(currentOwner,currentToken);if(active())await WTAccount.download(currentOwner,currentToken,currentTenant,currentOpus,active);if(active())await refreshHistory()}catch(e){if(active()&&e.message==="403"){status("invalid");stop(false)}}finally{journalBusy=false}
 }
 async function loadUser(value){
     permanent=true;token=value;clearInterval(expiryTimer);profile=await accountApi("/api/v4/me");owner=profile.devices.find(d=>d.current)?.id;if(!owner)throw Error("403");
