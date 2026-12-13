@@ -113,6 +113,34 @@ class UserIdentityTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun explicitMergeKeepsTokensAndRequiresIdenticalPermissions() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-merge")
+        try {
+            val store = TenantStore(config(root))
+            val admin = store.elevate(superToken, pin).token
+            val phone = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Marco", null)
+            val pc = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Marco", null)
+            val a = store.myUser(phone.token).user.id
+            val b = store.myUser(pc.token).user.id
+            assertNotEquals(a, b)
+            store.setRole(superToken, admin, FAMILY_TENANT, pc.deviceId, TenantRole.ADMIN, false)
+            assertFailsWith<TenantConflict> { store.mergeUsers(superToken, admin, b, a) }
+            store.setRole(superToken, admin, FAMILY_TENANT, pc.deviceId, TenantRole.MEMBER, false)
+            val pending = store.pairDevice(pc.token)
+            val merged = store.mergeUsers(superToken, admin, b, a)
+            assertEquals(setOf(phone.deviceId, pc.deviceId), merged.devices.map { it.id }.toSet())
+            assertEquals(a, store.myUser(pc.token).user.id)
+            assertEquals(a, store.myUser(phone.token).user.id)
+            assertFailsWith<TenantDenied> { store.activateUser(pending.code, "origin") }
+            val restarted = TenantStore(config(root))
+            assertEquals(a, restarted.myUser(pc.token).user.id)
+            val lease = restarted.elevate(superToken, pin).token
+            restarted.revokeUserDevice(superToken, lease, a, pc.deviceId)
+            assertFailsWith<TenantDenied> { restarted.myUser(pc.token) }
+            assertEquals(phone.deviceId, restarted.myUser(phone.token).devices.single().id)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun normalizationAndGlobalThrottle() {
         assertEquals("K7MR9X4T", ActivationCodes.normalize("k7mr-9x4t"))
         assertNull(ActivationCodes.normalize("O7MR9X4T"))
