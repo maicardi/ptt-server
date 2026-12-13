@@ -29,6 +29,8 @@ private const val ADMIN_SESSION_HEADER = "X-PTT-Admin-Session"
 @Serializable private data class InviteRequest(val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false)
 @Serializable internal data class UserCreateRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true)
 @Serializable internal data class UserConfigureRequest(val name: String, val memberships: List<Membership>, val maxDevices: Int? = 3, val selfPair: Boolean = true, val suspended: Boolean = false)
+@Serializable internal data class NamedTenantInviteRequest(val name: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
+@Serializable internal data class AddTenantUserRequest(val userId: String, val role: TenantRole = TenantRole.MEMBER, val mayInvite: Boolean = false, val mayMultiRx: Boolean = false)
 @Serializable private data class UserActivationRequest(val code: String)
 @Serializable internal data class GuestCreateRequest(val name: String, val kind: GuestDestination, val destination: String, val hours: Long)
 @Serializable private data class ActivateRequest(val code: String, val name: String, val pin: String = "")
@@ -114,7 +116,28 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
         }
         post("/tenants/{tenantId}/users/invite") {
             call.checked {
-                call.respond(store.inviteNamedUser(call.token(), call.adminSession(), call.id(), call.body<CreateTenantRequest>().name))
+                val r = call.body<NamedTenantInviteRequest>()
+                call.respond(store.inviteNamedUser(call.token(), call.adminSession(), call.id(), r.name, r.role, r.mayInvite, r.mayMultiRx))
+            }
+        }
+        get("/tenants/{tenantId}/users") { call.checked { call.respond(store.tenantUsers(call.token(), call.adminSession(), call.id())) } }
+        post("/tenants/{tenantId}/users") {
+            call.checked {
+                val r = call.body<AddTenantUserRequest>()
+                call.respond(store.addUserToTenant(call.token(), call.adminSession(), call.id(), r.userId, r.role, r.mayInvite, r.mayMultiRx))
+            }
+        }
+        delete("/tenants/{tenantId}/users/{userId}") {
+            call.checked {
+                store.removeUserFromTenant(call.token(), call.adminSession(), call.id(), call.parameters["userId"].orEmpty())
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        get("/super/invites") { call.checked { call.respond(store.allUserInvites(call.token(), call.adminSession())) } }
+        delete("/super/invites/{inviteId}") {
+            call.checked {
+                store.cancelUserInvite(call.token(), call.adminSession(), call.parameters["inviteId"].orEmpty())
+                call.respond(HttpStatusCode.NoContent)
             }
         }
         get("/super/users") { call.checked { call.respond(store.allUsers(call.token(), call.adminSession())) } }
@@ -136,12 +159,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
         }
     }
     route("/api/v3") {
-        post("/activate") {
-            call.checked {
-                val req = call.body<ActivateRequest>()
-                call.respond(store.activate(req.code, req.name, req.pin, call.token().takeIf { it.isNotBlank() }))
-            }
-        }
+        post("/activate") { call.respond(HttpStatusCode.Gone) }
         put("/device/description") {
             call.checked {
                 store.describeDevice(call.token(), call.body<DeviceDescription>())
@@ -198,12 +216,7 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
                 }
             }
             put("/name") { call.checked { call.respond(store.rename(call.token(), call.adminSession(), call.id(), call.body<CreateTenantRequest>().name)) } }
-            post("/invites") {
-                call.checked {
-                    val r = call.body<InviteRequest>()
-                    call.respond(store.issue(call.token(), call.adminSession(), call.id(), r.role, r.mayInvite))
-                }
-            }
+            post("/invites") { call.respond(HttpStatusCode.Gone) }
             get("/invites") { call.checked { call.respond(store.invites(call.token(), call.adminSession(), call.id())) } }
             delete("/invites/{inviteId}") {
                 call.checked {
