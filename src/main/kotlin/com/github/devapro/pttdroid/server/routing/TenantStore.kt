@@ -407,6 +407,160 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         mutate(updated.copy(invites = data.invites.filterNot { it.id == i.id }), d.id, t.id, "invite_activate")
         ActivatedDevice(d.id, issued)
     }
+    /** New account operations use the same lock and durable snapshot as legacy admission. */
+    private fun checkedUserName(name: String): String {
+        val clean = name.trim()
+        require(clean.length in 1..32 && clean.none { it.isISOControl() })
+        return clean
+    }
+    private fun validateMemberships(rows: List<Membership>) {
+        require(rows.size <= MAX_TENANTS && rows.map { it.tenantId }.distinct().size == rows.size)
+        for (m in rows) {
+            val t = tenant(m.tenantId)
+            require(!m.mayInvite || (t.id != FAMILY_TENANT && t.memberInvites))
+        }
+    }
+    private fun checkUserNameUnique(name: String, memberships: List<Membership>, except: String? = null) {
+        val ids = memberships.map { it.tenantId }.toSet()
+        if (data.users.any { it.id != except && it.name.equals(name, ignoreCase = true) &&
+                it.memberships.any { m -> m.tenantId in ids } }) throw TenantConflict()
+        if (data.guests.any { it.tenantId in ids && it.name.equals(name, ignoreCase = true) && it.active(clock()) }) throw TenantConflict()
+    }
+    private fun newUserInvite(user: UserRecord, issuer: String?, tenantId: String?): Pair<UserActivationInvite, IssuedInvite> {
+        val now = clock()
+        val active = data.userInvites.filter { it.expiresAt > now }
+        if (active.size >= 500 || active.count { it.userId == user.id } >= 3) throw TenantConflict()
+        val (code, digest) = activationCodes.issue(active.map { it.codeHash }.toSet())
+        val invite = UserActivationInvite(UUID.randomUUID().toString(), user.id, digest, now + ActivationCodes.VALIDITY_MS, issuer, tenantId)
+        return invite to IssuedInvite(invite.id, code, invite.expiresAt)
+    }
+    private fun requireDeviceCapacity(user: UserRecord) {
+        if (user.suspended) throw TenantDenied()
+        if (user.maxDevices != null && devicesFor(user).size >= user.maxDevices) throw TenantConflict()
+        for (m in user.memberships) {
+            val t = tenant(m.tenantId)
+            if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } >= t.maxDevices) throw TenantConflict()
+        }
+    }
+    suspend fun allUsers(token: String, session: String): List<UserInfo> = lock.withLock {
+        superAdmin(token, session)
+        data.users.map { info(it) }
+    }
+    suspend fun createUser(token: String, session: String, name: String, memberships: List<Membership>, maxDevices: Int?, selfPair: Boolean): IssuedUserInvite = lock.withLock {
+        val a = superAdmin(token, session)
+        require(maxDevices == null || maxDevices in 1..1000)
+        require(memberships.isNotEmpty())
+        validateMemberships(memberships)
+        val clean = checkedUserName(name)
+        checkUserNameUnique(clean, memberships)
+        val u = UserRecord(UUID.randomUUID().toString(), clean, memberships, maxDevices, selfPair)
+        val (record, issued) = newUserInvite(u, null, null)
+        mutate(data.copy(users = data.users + u, userInvites = data.userInvites.filter { it.expiresAt > clock() } + record), a, "", "user_create")
+        IssuedUserInvite(u.id, issued)
+    }
+    suspend fun inviteNamedUser(token: String, session: String, id: String, name: String): IssuedUserInvite = lock.withLock {
+        val a = admin(token, session, id)
+        val clean = checkedUserName(name)
+        val memberships = listOf(Membership(id))
+        checkUserNameUnique(clean, memberships)
+        val u = UserRecord(UUID.randomUUID().toString(), clean, memberships)
+        val (record, issued) = newUserInvite(u, a.takeUnless { it == "super" }, id)
+        mutate(data.copy(users = data.users + u, userInvites = data.userInvites.filter { it.expiresAt > clock() } + record), a, id, "user_invite")
+        IssuedUserInvite(u.id, issued)
+    }
+    suspend fun recoverUser(token: String, session: String, userId: String): IssuedInvite = lock.withLock {
+        val a = superAdmin(token, session)
+        val u = data.users.firstOrNull { it.id == userId } ?: throw TenantDenied()
+        requireDeviceCapacity(u)
+        val (record, issued) = newUserInvite(u, null, null)
+        mutate(data.copy(userInvites = data.userInvites.filter { it.expiresAt > clock() } + record), a, "", "user_recover")
+        issued
+    }
+    suspend fun myUser(token: String): UserInfo = lock.withLock {
+        val a = actor(token)
+        val d = data.devices.firstOrNull { it.id == a } ?: throw TenantDenied()
+        info(userFor(d), a)
+    }
+    suspend fun pairDevice(token: String): IssuedInvite = lock.withLock {
+        val a = actor(token)
+        val d = data.devices.firstOrNull { it.id == a } ?: throw TenantDenied()
+        val u = userFor(d)
+        if (!u.selfPair) throw TenantDenied()
+        requireDeviceCapacity(u)
+        val (record, issued) = newUserInvite(u, a, null)
+        mutate(data.copy(userInvites = data.userInvites.filter { it.expiresAt > clock() } + record), a, "", "device_pair_issue")
+        issued
+    }
+    suspend fun activateUser(raw: String, origin: String): ActivatedDevice = lock.withLock {
+        val now = clock()
+        activationThrottle.check(origin, now)
+        val code = ActivationCodes.normalize(raw)
+        val digest = code?.let { activationCodes.digest(it) }
+        val invite = digest?.let { h -> data.userInvites.firstOrNull { it.expiresAt > now && secretEquals(it.codeHash, h) } }
+        if (invite == null) {
+            activationThrottle.failure(origin, now)
+            throw TenantDenied()
+        }
+        val u = data.users.firstOrNull { it.id == invite.userId } ?: throw TenantDenied()
+        val issuer = invite.issuerDeviceId?.let { id -> data.devices.firstOrNull { it.id == id } ?: throw TenantDenied() }
+        if (issuer != null) {
+            if (userFor(issuer).suspended) throw TenantDenied()
+            if (invite.issuerTenantId != null) {
+                val m = membership(issuer.id, invite.issuerTenantId)
+                if (m.role != TenantRole.ADMIN || u.memberships != listOf(Membership(invite.issuerTenantId))) throw TenantDenied()
+            } else if (userFor(issuer).id != u.id || !u.selfPair) throw TenantDenied()
+        }
+        requireDeviceCapacity(u)
+        val issued = secret()
+        val d = DeviceRecord(UUID.randomUUID().toString(), u.name, hash(issued), "", u.memberships, userId = u.id)
+        // Explicit pairing/recovery is the only way to adopt a migrated legacy identity.
+        val next = data.copy(users = data.users.map { if (it.id == u.id) it.copy(legacy = false) else it },
+            devices = data.devices.map { if ((it.userId ?: it.id) == u.id) it.copy(userId = u.id) else it } + d,
+            userInvites = data.userInvites.filterNot { it.id == invite.id })
+        mutate(next, d.id, "", "device_activate")
+        ActivatedDevice(d.id, issued)
+    }
+    suspend fun configureUser(token: String, session: String, userId: String, name: String, memberships: List<Membership>, maxDevices: Int?, selfPair: Boolean, suspended: Boolean): UserInfo = lock.withLock {
+        val a = superAdmin(token, session)
+        require(maxDevices == null || maxDevices in 1..1000)
+        validateMemberships(memberships)
+        val u = data.users.firstOrNull { it.id == userId } ?: throw TenantDenied()
+        val clean = checkedUserName(name)
+        if (clean != u.name || memberships.map { it.tenantId }.toSet() != u.memberships.map { it.tenantId }.toSet()) {
+            checkUserNameUnique(clean, memberships, u.id)
+        }
+        val radios = devicesFor(u)
+        for (m in memberships.filter { row -> u.memberships.none { it.tenantId == row.tenantId } }) {
+            val t = tenant(m.tenantId)
+            if (data.devices.count { d -> d.memberships.any { it.tenantId == t.id } } + radios.size > t.maxDevices) throw TenantConflict()
+        }
+        val next = u.copy(name = clean, memberships = memberships, maxDevices = maxDevices, selfPair = selfPair, suspended = suspended, legacy = false)
+        val ids = radios.map { it.id }.toSet()
+        val updated = updateUser(next)
+        mutate(updated.copy(devices = updated.devices.map { if (it.id in ids) it.copy(userId = u.id) else it },
+            userInvites = data.userInvites.filterNot { it.userId == u.id || it.issuerDeviceId in ids },
+            invites = data.invites.filterNot { it.issuedBy in ids }), a, "", "user_configure")
+        elevated.entries.removeIf { it.value.actor in ids }
+        for (radio in radios) for (m in u.memberships) {
+            val after = memberships.firstOrNull { it.tenantId == m.tenantId }
+            if (suspended || clean != u.name || after == null) revokeLive(m.tenantId, radio.id)
+            else if (m.mayMultiRx && !after.mayMultiRx) revokeLive(m.tenantId, radio.id, true)
+        }
+        info(next)
+    }
+    suspend fun revokeOwnDevice(token: String, targetId: String) = lock.withLock {
+        val a = actor(token)
+        val d = data.devices.firstOrNull { it.id == a } ?: throw TenantDenied()
+        val u = userFor(d)
+        val target = devicesFor(u).firstOrNull { it.id == targetId } ?: throw TenantDenied()
+        val ids = setOf(target.id)
+        mutate(data.copy(users = data.users.map { if (it.id == u.id) it.copy(legacy = false) else it },
+            devices = data.devices.filterNot { it.id == target.id }.map { if ((it.userId ?: it.id) == u.id) it.copy(userId = u.id) else it },
+            userInvites = data.userInvites.filterNot { it.issuerDeviceId in ids || it.userId == u.id },
+            invites = data.invites.filterNot { it.issuedBy in ids }), a, "", "device_revoke")
+        elevated.entries.removeIf { it.value.actor == targetId }
+        for (m in target.memberships) revokeLive(m.tenantId, targetId)
+    }
     /** Direct enrollment of the administrator's own radio. Never use the bootstrap token as a radio token.
      * An existing device proves possession of its own credential; repeat membership requests are idempotent.
      */
