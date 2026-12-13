@@ -175,3 +175,12 @@
 .merge-source>input{flex:none}.merge-source>span{display:grid;gap:3px;min-width:0}.merge-source small{color:var(--muted);overflow-wrap:anywhere}
 #mergeDestination,#mergeSummary{font-weight:650;line-height:1.5}#mergeError{color:var(--danger);min-height:1.5em}
 @media(max-width:740px){.user-form-grid{grid-template-columns:1fr;gap:12px}.user-table .user-actions{justify-content:flex-start}.user-table .action-cell{border-top:1px solid var(--line);padding-top:10px}.user-filters input[type=search]{max-width:none;flex-basis:100%}.user-dialog{padding:14px}.user-membership{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+
+/* Account memberships and named invitations. */
+.tenant-user-form,.admin-page .invite-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:12px 16px}
+.tenant-user-form>label:not(.check)>select,.invite-form>label:not(.check)>input,.invite-form>label:not(.check)>select{width:100%;min-width:0}
+.tenant-user-form>button,.admin-page .invite-form>button{grid-column:1/-1;justify-self:end}
+.member-table th:nth-child(1){width:28%}.member-table th:nth-child(2){width:17%}.member-table th:nth-child(3){width:14%}.member-table th:nth-child(4){width:14%}.member-table th:last-child{width:27%}
+.member-table .action-cell button{font-size:12px;white-space:normal}
+@media(max-width:740px){.member-table .action-cell{border-top:1px solid var(--line);padding-top:10px}.tenant-user-form>button,.admin-page .invite-form>button{width:100%}}
+@media(max-width:480px){.tenant-user-form,.admin-page .invite-form{grid-template-columns:minmax(0,1fr)}}
