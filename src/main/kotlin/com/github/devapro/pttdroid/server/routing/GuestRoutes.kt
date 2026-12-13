@@ -44,6 +44,7 @@ internal fun Route.guestRoutes(config: ServerConfig, authority: TenantStore, dir
         val data=GuestHello::class.java.getResourceAsStream("/branding/walkie-talkie.svg")?.use { it.readBytes() }
         if(data==null) call.respond(HttpStatusCode.NotFound) else call.respondBytes(data,ContentType.parse("image/svg+xml"))
     }
+    get("/guest/account.js") { call.asset("account.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/app.js") { call.asset("app.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/opus.js") { call.asset("opus.js", ContentType.parse("application/javascript; charset=utf-8")) }
     get("/guest/audio.js") { call.asset("audio.js", ContentType.parse("application/javascript; charset=utf-8")) }
