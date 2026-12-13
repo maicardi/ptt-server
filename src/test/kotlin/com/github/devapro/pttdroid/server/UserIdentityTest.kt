@@ -141,6 +141,43 @@ class UserIdentityTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun configuredMergeAcceptsDifferentMembershipsAndMultipleHomonyms() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("identity-configured-merge")
+        try {
+            val store = TenantStore(config(root))
+            val admin = store.elevate(superToken, pin).token
+            val friends = store.create(superToken, admin, "Friends")
+            val a = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Marco", null)
+            val b = store.enrollOwnRadio(superToken, admin, friends.id, "Marco", null)
+            val c = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "Marco", null)
+            val d = store.enrollOwnRadio(superToken, admin, FAMILY_TENANT, "A34", null)
+            store.setRole(superToken, admin, friends.id, b.deviceId, TenantRole.ADMIN, false)
+            val target = store.myUser(a.token).user.id
+            val sources = listOf(b,c,d).map { store.myUser(it.token).user.id }
+            val memberships = listOf(Membership(FAMILY_TENANT, TenantRole.ADMIN), Membership(friends.id, TenantRole.MEMBER))
+            val desired = UserMergeRequest(sources, "Marco", memberships, 5)
+            val tooFew = assertFailsWith<UserMergeConflict> { store.mergeConfiguredUsers(superToken, admin, target, desired.copy(maxDevices=3)) }
+            assertEquals("device_limit",tooFew.reason)
+            val partial = assertFailsWith<UserMergeConflict> { store.mergeConfiguredUsers(superToken, admin, target, desired.copy(sourceIds=listOf(sources.first()))) }
+            assertEquals("name_conflict",partial.reason)
+            assertFailsWith<TenantDenied> { store.mergeConfiguredUsers(a.token, admin, target, desired) }
+            val pending = store.pairDevice(b.token)
+            val merged = store.mergeConfiguredUsers(superToken, admin, target, desired)
+            assertEquals(4,merged.devices.size)
+            assertEquals(memberships,merged.user.memberships)
+            assertEquals(5,merged.user.maxDevices)
+            assertEquals(1,store.allUsers(superToken,admin).size)
+            assertFailsWith<TenantDenied> { store.activateUser(pending.code,"origin") }
+            val restarted = TenantStore(config(root))
+            for (radio in listOf(a,b,c,d)) {
+                val profile = restarted.myUser(radio.token)
+                assertEquals(target,profile.user.id)
+                assertEquals(memberships,profile.user.memberships)
+                assertEquals(radio.deviceId,profile.devices.single { it.current }.id)
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun normalizationAndGlobalThrottle() {
         assertEquals("K7MR9X4T", ActivationCodes.normalize("k7mr-9x4t"))
         assertNull(ActivationCodes.normalize("O7MR9X4T"))
