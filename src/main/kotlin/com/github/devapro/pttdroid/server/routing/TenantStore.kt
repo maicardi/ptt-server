@@ -740,6 +740,17 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         revokeAccountDeviceLocked(a, u, deviceId)
     }
 
+    /** Unlike the historical native member-revoke API, revoke only the selected
+     * credential, globally. The tenant is a scope check, not a credential scope. */
+    suspend fun revokeTenantDevice(token: String, session: String, id: String, deviceId: String) = lock.withLock {
+        val a = superAdmin(token, session)
+        tenant(id)
+        val d = data.devices.firstOrNull { it.id == deviceId } ?: throw TenantDenied()
+        val u = userFor(d)
+        if (u.memberships.none { it.tenantId == id }) throw TenantDenied()
+        revokeAccountDeviceLocked(a, u, deviceId)
+    }
+
     suspend fun revokeOwnDevice(token: String, targetId: String) = lock.withLock {
         val a = actor(token)
         val d = data.devices.firstOrNull { it.id == a } ?: throw TenantDenied()
