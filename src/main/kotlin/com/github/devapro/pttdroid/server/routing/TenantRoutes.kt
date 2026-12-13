@@ -73,7 +73,10 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
     val relay = config.copy(maxChannel = TENANT_CHANNELS)
     val directHub = com.github.devapro.pttdroid.server.delivery.DirectLiveHub()
     guestRoutes(relay, store, delivery != null)
-    if (delivery != null) guestDirectRoutes(relay, store, delivery, directHub)
+    if (delivery != null) {
+        guestDirectRoutes(relay, store, delivery, directHub)
+        com.github.devapro.pttdroid.server.delivery.directLiveSocket(relay, store, delivery, directHub, browser = true)
+    }
     get("/health") { call.respond(ApiHealth()) }
     route("/api/v4") {
         post("/activate") {
