@@ -91,13 +91,34 @@ const {chromium} = require("playwright");
         await alice.reload();await alice.locator("#identity").filter({hasText:"Browser Alice"}).waitFor();await alice.waitForFunction(()=>document.querySelector("#target").options.length>0);
         await alice.locator("#mode").selectOption("DIRECT");
         await alice.locator("#target").selectOption(second.userId);
+        // Capture the actual transmitted ID before the message starts, independently
+        // of the journal and the HTTP acknowledgement. Poll IndexedDB from Node
+        // with explicit awaits rather than an asynchronous browser predicate.
+        let transmittedId=null;
+        alice.on("websocket",socket=>{
+            if(!new URL(socket.url()).pathname.startsWith("/web/direct/"))return;
+            socket.on("framesent",frame=>{
+                if(typeof frame.payload!=="string")return;
+                try{const packet=JSON.parse(frame.payload);if(packet.type==="start")transmittedId=packet.id}catch{}
+            });
+        });
         await connect(alice);
         await alice.locator("#toggle").click();
         await alice.locator("#ptt").click();await alice.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
         await sleep(850);await alice.locator("#ptt").click();
-        await alice.waitForFunction(async()=>{const owner=profileForTest();return owner&&(await WTAccount.list(owner)).some(r=>r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent);function profileForTest(){return typeof profile==="object"?profile?.devices.find(d=>d.current)?.id:null}},{},{timeout:20000});
-        const sent=await alice.evaluate(async()=>{const owner=profile.devices.find(d=>d.current).id;return (await WTAccount.list(owner)).find(r=>r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent)?.id});
-        assert.ok(sent,"direct message ID missing from browser outbox");
+        const sent=transmittedId;
+        assert.match(sent||"",/^[0-9a-f-]{36}$/,"direct start frame did not carry a message ID");
+        const senderDevice=profile.devices.find(d=>d.current).id;
+        let outgoing=null, journal=[];
+        for(let i=0;i<100;i++){
+            journal=await alice.evaluate(async device=>(await WTAccount.list(device)).map(({id,kind,direction,sent,recipientId,sha256,audio})=>({id,kind,direction,sent,recipientId,sha256,bytes:audio?.byteLength})),senderDevice);
+            outgoing=journal.find(r=>r.id===sent&&r.direction==="OUT"&&r.kind==="DIRECT"&&r.sent===true);
+            if(outgoing)break;
+            await sleep(200);
+        }
+        assert.ok(outgoing,"direct message not durably accepted: "+JSON.stringify({sent,journal}));
+        assert.equal(outgoing.recipientId,second.userId);
+        assert.ok(outgoing.bytes>0,"empty recorded audio");
         const sentStatus=await request("/api/v3/tenants/family/delivery/sent/"+sent,"GET",undefined,{"X-PTT-Token":firstToken});
         assert.ok(sentStatus.slots.some(s=>s.slot==="DESKTOP"&&s.deliveredAt==null),"offline slot missing or prematurely acknowledged: "+JSON.stringify(sentStatus));
         const pending=await request("/api/v3/tenants/family/delivery/pending","GET",undefined,{"X-PTT-Token":bobToken});
@@ -109,7 +130,20 @@ const {chromium} = require("playwright");
         await connect(bob);
         await bob.waitForFunction(()=>document.querySelector("#history").textContent.includes("↓"),{},{timeout:20000});
         await bob.locator("#history > div").filter({hasText:"↓"}).first().getByRole("button").click();
-        await bob.waitForFunction(async()=>{const owner=profile?.devices.find(d=>d.current)?.id;return owner&&(await WTAccount.list(owner)).some(r=>r.direction==="IN"&&r.kind==="DIRECT"&&r.read)},{},{timeout:20000});
+        const bobProfile=await request("/api/v4/me","GET",undefined,{"X-PTT-Token":bobToken});
+        const bobDevice=bobProfile.devices.find(d=>d.current).id;
+        let received=null;
+        for(let i=0;i<100;i++){
+            received=await bob.evaluate(async ({device,id})=>{
+                const r=(await WTAccount.list(device)).find(r=>r.id===id&&r.direction==="IN"&&r.kind==="DIRECT");
+                return r?{id:r.id,read:r.read,bytes:r.audio?.byteLength}:null;
+            },{device:bobDevice,id:sent});
+            if(received?.read===true)break;
+            await sleep(200);
+        }
+        assert.ok(received?.read===true,"direct message not marked listened: "+JSON.stringify(received));
+        const finalStatus=await request("/api/v3/tenants/family/delivery/sent/"+sent,"GET",undefined,{"X-PTT-Token":firstToken});
+        assert.ok(finalStatus.slots.some(s=>s.deliveredBy===bobDevice&&s.listenedAt!=null),"recipient did not confirm delivery and playback");
         await bob.locator("#connect").click();
 
         const visitor=await newPage();await activate(visitor,guest.token);
