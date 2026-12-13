@@ -566,10 +566,51 @@ internal class TenantStore(private val config: ServerConfig, private val archive
         }
         info(next)
     }
+    /** Explicit administrative merge. No guessing by nickname, no union of permissions.
+     * Configure both accounts with identical memberships before merging; credentials and
+     * historical delivery candidate IDs are deliberately unchanged.
+     */
+    suspend fun mergeUsers(token: String, session: String, sourceId: String, targetId: String): UserInfo = lock.withLock {
+        val a = superAdmin(token, session)
+        require(sourceId != targetId)
+        val source = data.users.firstOrNull { it.id == sourceId } ?: throw TenantDenied()
+        val target = data.users.firstOrNull { it.id == targetId } ?: throw TenantDenied()
+        if (source.suspended || target.suspended || source.memberships.toSet() != target.memberships.toSet()) throw TenantConflict()
+        val sourceRadios = devicesFor(source)
+        val targetRadios = devicesFor(target)
+        val radios = sourceRadios + targetRadios
+        if (target.maxDevices != null && radios.size > target.maxDevices) throw TenantConflict()
+        val tenantIds = target.memberships.map { it.tenantId }.toSet()
+        if (data.users.any { it.id != sourceId && it.id != targetId && it.name.equals(target.name, ignoreCase = true) &&
+                it.memberships.any { m -> m.tenantId in tenantIds } }) throw TenantConflict()
+        if (data.guests.any { it.active(clock()) && it.tenantId in tenantIds && it.name.equals(target.name, ignoreCase = true) }) throw TenantConflict()
+        val ids = radios.map { it.id }.toSet()
+        val next = target.copy(legacy = false)
+        mutate(data.copy(
+            users = data.users.filterNot { it.id == sourceId }.map { if (it.id == targetId) next else it },
+            devices = data.devices.map { if (it.id in ids) it.copy(userId = targetId, name = target.name, memberships = target.memberships) else it },
+            userInvites = data.userInvites.filterNot { it.userId == sourceId || it.userId == targetId || it.issuerDeviceId in ids },
+            invites = data.invites.filterNot { it.issuedBy in ids }
+        ), a, "", "user_merge")
+        elevated.entries.removeIf { it.value.actor in ids }
+        for (radio in radios) for (m in radio.memberships) revokeLive(m.tenantId, radio.id)
+        info(next)
+    }
+
+    suspend fun revokeUserDevice(token: String, session: String, userId: String, deviceId: String) = lock.withLock {
+        val a = superAdmin(token, session)
+        val u = data.users.firstOrNull { it.id == userId } ?: throw TenantDenied()
+        revokeAccountDeviceLocked(a, u, deviceId)
+    }
+
     suspend fun revokeOwnDevice(token: String, targetId: String) = lock.withLock {
         val a = actor(token)
         val d = data.devices.firstOrNull { it.id == a } ?: throw TenantDenied()
         val u = userFor(d)
+        revokeAccountDeviceLocked(a, u, targetId)
+    }
+
+    private suspend fun revokeAccountDeviceLocked(a: String, u: UserRecord, targetId: String) {
         val target = devicesFor(u).firstOrNull { it.id == targetId } ?: throw TenantDenied()
         val ids = setOf(target.id)
         mutate(data.copy(users = data.users.map { if (it.id == u.id) it.copy(legacy = false) else it },
