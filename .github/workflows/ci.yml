@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery']
+    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery', 'feature/v2.4.0-user-identity']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -37,7 +37,7 @@ jobs:
         run: python3 scripts/test-tenant-migration.py
 
       - name: Validate browser JavaScript
-        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery')
+        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity'
         run: |
           node --check src/main/resources/guest/app.js
           node --check src/main/resources/guest/audio.js
@@ -45,7 +45,7 @@ jobs:
           node --check src/main/resources/admin/app.js
 
       - name: Admin browser regression
-        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery')
+        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity'
         run: |
           npm install --prefix "$RUNNER_TEMP/admin-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/admin-browser/node_modules/.bin/playwright" install --with-deps chromium
