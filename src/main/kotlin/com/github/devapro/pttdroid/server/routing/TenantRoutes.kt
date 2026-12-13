@@ -82,6 +82,12 @@ internal fun Route.tenantRoutes(config: ServerConfig, archive: ArchiveService? =
                 call.respond(store.activateUser(r.code, call.request.local.remoteHost))
             }
         }
+        post("/web/activate") {
+            call.checked {
+                val r = call.body<UserActivationRequest>()
+                call.respond(store.activateBrowser(r.code, call.request.local.remoteHost))
+            }
+        }
         post("/guest/activate") {
             call.checked {
                 val r = call.body<UserActivationRequest>()
