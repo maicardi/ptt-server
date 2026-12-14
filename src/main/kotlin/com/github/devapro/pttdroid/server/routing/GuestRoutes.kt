@@ -11,7 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable internal data class GuestHello(val token: String, val pin: String? = null,val opus:Boolean=false)
+@Serializable internal data class GuestHello(val token: String, val pin: String? = null,val opus:Boolean=false,val alerts:Boolean=false)
 @Serializable private data class GuestStatus(val invite: GuestInviteInfo, val protectedChannel: Boolean, val directEnabled: Boolean, val archiveEnabled: Boolean)
 internal const val GUEST_HEADER = "X-PTT-Guest"
 internal val guestJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
