@@ -110,6 +110,10 @@ const {chromium} = require("playwright");
         // in group mode even with radio DND enabled, without a voice history row.
         await bob.waitForFunction(()=>groupAlertsReady===true);
         await bob.locator("#dnd").click();
+        // Alice loaded before Bob activated. Refresh the actual contact directory.
+        await alice.reload();
+        await alice.locator("#identity").filter({hasText:"Browser Alice"}).waitFor();
+        await alice.waitForFunction(()=>contacts.some(c=>c.nickname==="Browser Bob"));
         await alice.locator("#mode").selectOption("DIRECT");
         await alice.locator("#target").selectOption(second.userId);
         await connect(alice);
