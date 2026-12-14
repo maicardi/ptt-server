@@ -22,7 +22,7 @@ import java.util.Base64
     val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,val recipientId:String?=null,val alerts:Boolean=false,val tone:Int=0,
 )
 internal class DirectLiveHub {
-    internal class Peer(val tenant:String,val device:String,val opus:Boolean,val alerts:Boolean) {
+    internal class Peer(val tenant:String,val device:String,val opus:Boolean,val alerts:Boolean,val alertsOnly:Boolean) {
         val queue=Channel<DirectLivePacket>(64)
         var receiving:String?=null
         var sending:Burst?=null
@@ -49,8 +49,8 @@ internal class DirectLiveHub {
         return peers.keys.filter { it.first==tenant }.map { it.second }.toSet() to
             recentlySeen.filterKeys { it.first==tenant }.mapKeys { it.key.second }
     }
-    @Synchronized fun attach(tenant:String,device:String,opus:Boolean=false,alerts:Boolean=false):Peer {
-        val p=Peer(tenant,device,opus,alerts)
+    @Synchronized fun attach(tenant:String,device:String,opus:Boolean=false,alerts:Boolean=false,alertsOnly:Boolean=false):Peer {
+        val p=Peer(tenant,device,opus,alerts,alertsOnly)
         peers[tenant to device]?.let(::detach)
         peers[tenant to device]=p
         return p
@@ -83,11 +83,11 @@ internal class DirectLiveHub {
 
     @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>,codec:String=PCM_CODEC):Int {
         if(codec !in setOf(PCM_CODEC,OPUS_CODEC) || (codec==OPUS_CODEC && !p.opus)) return -1
-        if(peers[p.tenant to p.device]!==p || p.sending!=null || p.receiving!=null) return -1
+        if(p.alertsOnly || peers[p.tenant to p.device]!==p || p.sending!=null || p.receiving!=null) return -1
         val targets=mutableListOf<Peer>()
         for(slot in slots) {
             val receiver=slot.candidates.sorted().asSequence().mapNotNull{peers[p.tenant to it]}
-                .firstOrNull{it!==p && it.receiving==null && it.sending==null} ?: continue
+                .firstOrNull{it!==p && !it.alertsOnly && it.receiving==null && it.sending==null} ?: continue
             if(receiver.queue.trySend(DirectLivePacket("begin",message.id,message.destination,message.createdAt,
                 message.senderId,message.senderName.orEmpty(),slot.key,codec=if(receiver.opus) codec else PCM_CODEC)).isSuccess) {
                 receiver.receiving=message.id
@@ -149,7 +149,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
         val hello = if (browser) readGuestHello() else null
         if (browser && hello == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied")); return@webSocket }
         val token=hello?.token ?: call.request.headers[TOKEN_HEADER].orEmpty()
-        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,hello?.opus ?: (call.request.headers[DELIVERY_OPUS_HEADER]=="1"),hello?.alerts ?: (call.request.headers["X-PTT-Alerts"]=="1"))} }
+        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,hello?.opus ?: (call.request.headers[DELIVERY_OPUS_HEADER]=="1"),hello?.alerts ?: (call.request.headers["X-PTT-Alerts"]=="1"),hello?.alertsOnly==true)} }
         catch(_:TenantDenied){close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied"));return@webSocket}
         val writer=launch {
             try {
@@ -168,6 +168,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
             for(frame in incoming) {
                 if(frame !is Frame.Text || frame.data.size>4096) break
                 val p=json.decodeFromString(DirectLivePacket.serializer(),frame.readText())
+                if(peer.alertsOnly && p.type!="call_alert") break
                 when(p.type) {
                     "call_alert" -> {
                         require(UUID.fromString(p.id).toString()==p.id && p.tone in 0..5)
@@ -176,7 +177,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
                         require(dest.length in 1..32 && dest.none(Char::isISOControl))
                         val count=authority.deliveryAuthorized(token,tenant) { actor,devices ->
                             val sender=devices.first { it.id==actor }
-                            val targets=RecipientPolicy.direct(devices,actor,dest,recipientId).flatMap { it.candidates }.toSet()
+                            val targets=RecipientPolicy.alertTargets(devices,actor,dest,recipientId)
                             hub.alert(peer,p.id,p.tone,actor,sender.nickname,sender.accountId ?: actor,targets,System.currentTimeMillis())
                         }
                         if(!peer.queue.trySend(DirectLivePacket("call_result",p.id,recipients=count)).isSuccess) break
