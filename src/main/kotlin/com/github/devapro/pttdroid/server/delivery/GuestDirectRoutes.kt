@@ -72,7 +72,7 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
         if (hello == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
         val scope = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> g } }
         catch (_: TenantDenied) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
-        val peer = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> hub.attach(g.tenantId, g.id,hello.opus) } }
+        val peer = try { authority.guestDeliveryAuthorized(hello.token) { g, _ -> hub.attach(g.tenantId, g.id,hello.opus,hello.alerts) } }
         catch (_: TenantDenied) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access denied")); return@webSocket }
         var active: DeliveryMessage? = null
         var pcm = ByteArrayOutputStream()
@@ -95,11 +95,19 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                         }
                     }
                     try {
-                        peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC))
+                        peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC,alerts=peer.alerts))
                         for (frame in incoming) {
                             if (frame !is Frame.Text || frame.data.size > 4096) break
                             val packet = guestJson.decodeFromString(DirectLivePacket.serializer(), frame.readText())
                             when (packet.type) {
+                                "call_alert" -> {
+                                    require(UUID.fromString(packet.id).toString()==packet.id && packet.tone in 0..5)
+                                    val count=authority.guestDeliveryAuthorized(hello.token) { g,devices ->
+                                        val targets=RecipientPolicy.direct(devices,g.id,g.destination).flatMap { it.candidates }.toSet()
+                                        hub.alert(peer,packet.id,packet.tone,g.id,g.name,g.id,targets,System.currentTimeMillis())
+                                    }
+                                    if(!peer.queue.trySend(DirectLivePacket("call_result",packet.id,recipients=count)).isSuccess) break
+                                }
                                 "start" -> {
                                     require(active == null && packet.codec in setOf(PCM_CODEC,OPUS_CODEC) && (packet.codec==PCM_CODEC || hello.opus))
                                     require(UUID.fromString(packet.id).toString() == packet.id)
