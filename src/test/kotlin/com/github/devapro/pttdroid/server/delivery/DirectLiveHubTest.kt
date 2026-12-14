@@ -5,6 +5,42 @@ import java.util.UUID
 import kotlin.test.*
 
 class DirectLiveHubTest {
+    @Test fun callsAreEphemeralCapabilityGatedRateLimitedAndReachEveryDevice() {
+        val hub=DirectLiveHub()
+        val tx=hub.attach("family","tx",alerts=true)
+        val phone=hub.attach("family","phone",alerts=true)
+        val pc=hub.attach("family","pc",alerts=true)
+        val web=hub.attach("family","web",alerts=true,alertsOnly=true)
+        val legacy=hub.attach("family","legacy")
+        val foreign=hub.attach("other","phone",alerts=true)
+        val id=UUID.randomUUID().toString()
+        assertEquals(3,hub.alert(tx,id,4,"tx","Sender","account",setOf("phone","pc","web","legacy","offline"),1000))
+        for(p in listOf(phone,pc,web)){
+            val event=p.queue.tryReceive().getOrThrow()
+            assertEquals("call_alert",event.type);assertEquals(id,event.id);assertEquals(4,event.tone)
+            assertNull(p.receiving);assertNull(p.sending)
+        }
+        assertNull(tx.sending);assertTrue(legacy.queue.tryReceive().isFailure);assertTrue(foreign.queue.tryReceive().isFailure)
+        assertEquals(-1,hub.alert(tx,id,4,"tx","Sender","account",setOf("phone"),2000))
+        val tx2=hub.attach("family","tx2",alerts=true)
+        assertEquals(-1,hub.alert(tx2,id,4,"tx2","Sender","account",setOf("phone"),2500))
+        assertEquals(0,hub.alert(tx,id,4,"tx","Sender","account",setOf("offline"),4000))
+        val m=DeliveryMessage(id,"family","tx",DestinationKind.DIRECT,"receiver",5000)
+        assertEquals(0,hub.start(tx,m,listOf(DeliverySlot("DESKTOP",setOf("web")))))
+    }
+
+    @Test fun callTargetResolutionIncludesAllDevicesAndRejectsAmbiguousNames() {
+        val devices=listOf(
+            RadioDevice("tx","Sender",DeviceClass.MOBILE,0,true,accountId="a",legacyIdentity=false),
+            RadioDevice("self","Sender",DeviceClass.DESKTOP,0,true,accountId="a",legacyIdentity=false),
+            RadioDevice("p","Marco",DeviceClass.MOBILE,0,true,accountId="b",legacyIdentity=false),
+            RadioDevice("w","Marco",null,0,true,accountId="b",legacyIdentity=false),
+            RadioDevice("x","Marco",DeviceClass.MOBILE,0,true,accountId="c",legacyIdentity=false))
+        assertEquals(setOf("p","w"),RecipientPolicy.alertTargets(devices,"tx","Marco","b"))
+        assertTrue(RecipientPolicy.alertTargets(devices,"tx","Marco").isEmpty())
+        assertTrue(RecipientPolicy.alertTargets(devices,"tx","Sender","a").isEmpty())
+    }
+
     @Test fun oneLiveCandidatePerClassAndNoCrossTenantRelay() {
         val hub=DirectLiveHub()
         val tx=hub.attach("family","tx")
