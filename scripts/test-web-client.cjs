@@ -106,6 +106,26 @@ const {chromium} = require("playwright");
         await bob.locator("#toggle").click();assert.equal(await bob.locator("#toggle").getAttribute("aria-pressed"),"true");
         await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"IN ONDA"}).waitFor({timeout:10000});
         await sleep(600);assert.ok(await bob.evaluate(()=>micStats.peak>0.02&&micStats.frames>0),"Group PTT captured silence");await bob.locator("#ptt").click();await bob.locator("#ptt").filter({hasText:"PARLA"}).waitFor();
+        // Calls are a negotiated control event. They reach a registered receiver
+        // in group mode even with radio DND enabled, without a voice history row.
+        await bob.waitForFunction(()=>groupAlertsReady===true);
+        await bob.locator("#dnd").click();
+        await alice.locator("#mode").selectOption("DIRECT");
+        await alice.locator("#target").selectOption(second.userId);
+        await connect(alice);
+        await alice.waitForFunction(()=>alertsReady===true);
+        const beforeCalls=await alice.evaluate(async()=> (await WTAccount.list(owner)).length);
+        await alice.locator("#radioAlertSettings summary").click();
+        await alice.locator("#alertTone").selectOption("4");
+        await alice.locator("#callAlert").click();
+        await alice.locator("#radioAlertNotice").filter({hasText:"Chiamata inviata"}).waitFor();
+        await bob.locator("#radioAlertNotice").filter({hasText:"Chiamata da Browser Alice"}).waitFor();
+        assert.equal(await alice.evaluate(async()=> (await WTAccount.list(owner)).length),beforeCalls);
+        assert.equal(await bob.locator("#dnd").getAttribute("aria-pressed"),"true");
+        const callPending=await request("/api/v3/tenants/family/delivery/pending","GET",undefined,{"X-PTT-Token":bobToken});
+        assert.ok(!callPending.some(r=>r.kind==="DIRECT"),"call must not create durable message");
+        await alice.locator("#connect").click();
+        await bob.locator("#dnd").click();
         await bob.locator("#connect").click();
         // A disconnected tab can still have an already-started HTTP sync.
         // Close the page entirely to exercise a genuinely offline recipient,
