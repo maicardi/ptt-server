@@ -41,13 +41,13 @@ const WTAccount=(()=>{
             }catch(e){if(e.message==="403")throw e;/* retain for retry, never claim accepted */}
         }
     }
-    async function download(owner,token,tenant,opus,active=()=>true){
+    async function download(owner,token,tenant,opus,active=()=>true,onIncoming=()=>{}){
         const headers=opus?{"X-PTT-Delivery-Opus":"1"}:{};
         const prefix=base(tenant),rows=await(await request(token,prefix+"/pending","GET",undefined,headers)).json();
         for(const m of rows){
             if(!active())return;
             const key=[owner,tenant,m.id,m.slot].join(":"),path=prefix+"/messages/"+encodeURIComponent(m.id)+"/"+encodeURIComponent(m.slot);
-            let row=await get(key);
+            let row=await get(key);const isNew=!row;
             if(!row){
                 const audio=await(await request(token,path+"/audio","GET",undefined,headers)).arrayBuffer();
                 const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",audio)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -57,6 +57,7 @@ const WTAccount=(()=>{
             }
             if(!active())return;
             await request(token,path+"/ack","POST",undefined,{"X-PTT-SHA256":row.sha256});
+            if(isNew&&active())onIncoming(row);
         }
     }
     async function listened(token,row){
