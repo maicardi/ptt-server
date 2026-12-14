@@ -19,16 +19,17 @@ import java.util.Base64
 @Serializable internal data class DirectLivePacket(
     val type:String,val id:String="",val recipient:String="",val createdAt:Long=0,
     val senderId:String="",val senderName:String="",val slot:String="",val pcm:String="",
-    val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,val recipientId:String?=null,
+    val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,val recipientId:String?=null,val alerts:Boolean=false,val tone:Int=0,
 )
 internal class DirectLiveHub {
-    internal class Peer(val tenant:String,val device:String,val opus:Boolean) {
+    internal class Peer(val tenant:String,val device:String,val opus:Boolean,val alerts:Boolean) {
         val queue=Channel<DirectLivePacket>(64)
         var receiving:String?=null
         var sending:Burst?=null
     }
     internal data class Burst(val id:String,val targets:MutableList<Peer>,var frames:Int=0,val codec:String=PCM_CODEC,val decoder:DeliveryAudio.Decoder?=null)
     private val peers=mutableMapOf<Pair<String,String>,Peer>()
+    private val lastAlert=mutableMapOf<Pair<String,String>,Long>()
     private val recentlySeen=mutableMapOf<Pair<String,String>,Long>()
     internal data class DndReport(val active:Boolean,val since:Long?,val updated:Long)
     private val dndReports=mutableMapOf<Pair<String,String>,DndReport>()
@@ -48,8 +49,8 @@ internal class DirectLiveHub {
         return peers.keys.filter { it.first==tenant }.map { it.second }.toSet() to
             recentlySeen.filterKeys { it.first==tenant }.mapKeys { it.key.second }
     }
-    @Synchronized fun attach(tenant:String,device:String,opus:Boolean=false):Peer {
-        val p=Peer(tenant,device,opus)
+    @Synchronized fun attach(tenant:String,device:String,opus:Boolean=false,alerts:Boolean=false):Peer {
+        val p=Peer(tenant,device,opus,alerts)
         peers[tenant to device]?.let(::detach)
         peers[tenant to device]=p
         return p
@@ -65,6 +66,21 @@ internal class DirectLiveHub {
         }
         p.queue.cancel()
     }
+    /** Ephemeral control event, no delivery reservation, archive or voice floor. */
+    @Synchronized fun alert(p:Peer,id:String,tone:Int,senderId:String,senderName:String,senderAccount:String,targets:Set<String>,now:Long):Int {
+        if(!p.alerts || peers[p.tenant to p.device]!==p || tone !in 0..5) return -1
+        lastAlert.entries.removeAll { now-it.value>60_000 }
+        val key=p.tenant to senderAccount
+        if(lastAlert[key]?.let { now-it<3000 }==true) return -1
+        if(lastAlert.size>=10000 && key !in lastAlert) return -1
+        lastAlert[key]=now
+        return targets.count { target ->
+            val receiver=peers[p.tenant to target]
+            receiver!=null && receiver!==p && receiver.alerts &&
+                receiver.queue.trySend(DirectLivePacket("call_alert",id,senderId=senderId,senderName=senderName,tone=tone)).isSuccess
+        }
+    }
+
     @Synchronized fun start(p:Peer,message:DeliveryMessage,slots:List<DeliverySlot>,codec:String=PCM_CODEC):Int {
         if(codec !in setOf(PCM_CODEC,OPUS_CODEC) || (codec==OPUS_CODEC && !p.opus)) return -1
         if(peers[p.tenant to p.device]!==p || p.sending!=null || p.receiving!=null) return -1
@@ -133,7 +149,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
         val hello = if (browser) readGuestHello() else null
         if (browser && hello == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied")); return@webSocket }
         val token=hello?.token ?: call.request.headers[TOKEN_HEADER].orEmpty()
-        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,hello?.opus ?: (call.request.headers[DELIVERY_OPUS_HEADER]=="1"))} }
+        val peer=try { authority.deliveryAuthorized(token,tenant){actor,_->hub.attach(tenant,actor,hello?.opus ?: (call.request.headers[DELIVERY_OPUS_HEADER]=="1"),hello?.alerts ?: (call.request.headers["X-PTT-Alerts"]=="1"))} }
         catch(_:TenantDenied){close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"Access denied"));return@webSocket}
         val writer=launch {
             try {
@@ -148,11 +164,23 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
             }
         }
         try {
-            peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC))
+            peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC,alerts=peer.alerts))
             for(frame in incoming) {
                 if(frame !is Frame.Text || frame.data.size>4096) break
                 val p=json.decodeFromString(DirectLivePacket.serializer(),frame.readText())
                 when(p.type) {
+                    "call_alert" -> {
+                        require(UUID.fromString(p.id).toString()==p.id && p.tone in 0..5)
+                        val recipientId=p.recipientId?.also { require(UUID.fromString(it).toString()==it) }
+                        val dest=RecipientPolicy.normalize(p.recipient)
+                        require(dest.length in 1..32 && dest.none(Char::isISOControl))
+                        val count=authority.deliveryAuthorized(token,tenant) { actor,devices ->
+                            val sender=devices.first { it.id==actor }
+                            val targets=RecipientPolicy.direct(devices,actor,dest,recipientId).flatMap { it.candidates }.toSet()
+                            hub.alert(peer,p.id,p.tone,actor,sender.nickname,sender.accountId ?: actor,targets,System.currentTimeMillis())
+                        }
+                        if(!peer.queue.trySend(DirectLivePacket("call_result",p.id,recipients=count)).isSuccess) break
+                    }
                     "start" -> {
                         require(UUID.fromString(p.id).toString()==p.id)
                         val recipientId=p.recipientId?.also { require(UUID.fromString(it).toString()==it) }
