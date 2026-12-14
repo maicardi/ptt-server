@@ -37,6 +37,18 @@ internal object RecipientPolicy {
         }.distinctBy { it.id }.map { DeliverySlot("device:" + it.id, setOf(it.id)) }
     }
 
+    // A call reaches every connected radio of the selected account, regardless
+    // of delivery platform classification or durable slot selection.
+    fun alertTargets(devices:List<RadioDevice>,senderId:String,nickname:String,recipientId:String?=null):Set<String> {
+        val senderAccount=devices.firstOrNull { it.id==senderId }?.accountId
+        val matched=devices.filter { it.id!=senderId &&
+            (senderAccount==null || it.accountId!=senderAccount) &&
+            (if(recipientId!=null) it.accountId==recipientId else normalize(it.nickname)==normalize(nickname)) }
+        if(recipientId==null && matched.any { !it.legacyIdentity } &&
+            matched.map { it.accountId ?: it.id }.distinct().size>1) return emptySet()
+        return matched.map { it.id }.toSet()
+    }
+
     // Snapshot IDs at acceptance. A subsequent nickname change cannot add a candidate.
     // Unknown platform is not silently assigned to either class.
     fun direct(devices: List<RadioDevice>, senderId: String, nickname: String, recipientId: String? = null): List<DeliverySlot> {
