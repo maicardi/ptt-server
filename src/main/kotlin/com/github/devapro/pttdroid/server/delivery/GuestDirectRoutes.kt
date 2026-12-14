@@ -103,7 +103,7 @@ internal fun Route.guestDirectRoutes(config: ServerConfig, authority: TenantStor
                                 "call_alert" -> {
                                     require(UUID.fromString(packet.id).toString()==packet.id && packet.tone in 0..5)
                                     val count=authority.guestDeliveryAuthorized(hello.token) { g,devices ->
-                                        val targets=RecipientPolicy.direct(devices,g.id,g.destination).flatMap { it.candidates }.toSet()
+                                        val targets=RecipientPolicy.alertTargets(devices,g.id,g.destination)
                                         hub.alert(peer,packet.id,packet.tone,g.id,g.name,g.id,targets,System.currentTimeMillis())
                                     }
                                     if(!peer.queue.trySend(DirectLivePacket("call_result",packet.id,recipients=count)).isSuccess) break
