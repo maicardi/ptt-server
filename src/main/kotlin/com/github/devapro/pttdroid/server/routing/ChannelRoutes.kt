@@ -233,7 +233,11 @@ internal suspend fun io.ktor.server.websocket.DefaultWebSocketServerSession.rela
     } catch (_: CancellationException) {
         throw CancellationException("session cancelled")
     } catch (e: Exception) {
-        log.warn("Session {} on channel {} failed: {}", session.id, channelId, e.toString(), e)
+        if (isWebSocketPingTimeout(e)) {
+            log.info("Session {} ({}) on channel {} disconnected: WebSocket ping timeout", session.id, session.name, channelId)
+        } else {
+            log.warn("Session {} on channel {} failed: {}", session.id, channelId, e.toString(), e)
+        }
     } finally {
         withContext(NonCancellable) {
             leave(channelId, session.id)
