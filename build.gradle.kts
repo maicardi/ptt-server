@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.github.devapro.pttdroid.server"
-version = "2.4.5"
+version = "2.4.6"
 
 val buildRevision = providers.environmentVariable("GITHUB_SHA").orElse("unknown")
 tasks.processResources {
