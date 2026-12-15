@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery', 'feature/v2.4.0-user-identity', 'feature/v2.4.1-admin-web', 'feature/v2.4.2-invitations', 'feature/v2.4.3-web-opus', 'feature/v2.4.4-user-administration', 'feature/v2.4.5-radio-alerts']
+    branches: [main, 'feature/multitenant', 'feature/reliable-messaging-v2.3', 'feature/v2.3.2-usability', 'feature/v2.3.3-web-guest', 'feature/v2.3.4-admin-ui', 'feature/v2.3.5-channel-management', 'feature/v2.3.6-opus-delivery', 'feature/v2.4.0-user-identity', 'feature/v2.4.1-admin-web', 'feature/v2.4.2-invitations', 'feature/v2.4.3-web-opus', 'feature/v2.4.4-user-administration', 'feature/v2.4.5-radio-alerts', 'feature/v2.4.6-websocket-stability']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -37,7 +37,7 @@ jobs:
         run: python3 scripts/test-tenant-migration.py
 
       - name: Validate browser JavaScript
-        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts'
+        if: github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability'
         run: |
           node --check src/main/resources/guest/app.js
           node --check src/main/resources/guest/audio.js
@@ -47,12 +47,12 @@ jobs:
           if [ -f src/main/resources/guest/sw.js ]; then node --check src/main/resources/guest/sw.js; fi
 
       - name: Admin browser regression
-        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts'
+        if: (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability'
         run: |
           npm install --prefix "$RUNNER_TEMP/admin-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/admin-browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-admin-ui.cjs
-          if [ "$GITHUB_REF" = "refs/heads/feature/v2.4.3-web-opus" ] || [ "$GITHUB_REF" = "refs/heads/feature/v2.4.4-user-administration" ] || [ "$GITHUB_REF" = "refs/heads/feature/v2.4.5-radio-alerts" ]; then
+          if [ "$GITHUB_REF" = "refs/heads/feature/v2.4.3-web-opus" ] || [ "$GITHUB_REF" = "refs/heads/feature/v2.4.4-user-administration" ] || [ "$GITHUB_REF" = "refs/heads/feature/v2.4.5-radio-alerts" ] || [ "$GITHUB_REF" = "refs/heads/feature/v2.4.6-websocket-stability" ]; then
             export WT_OPUS_INTEROP_DIR="$RUNNER_TEMP/opus-interop"
             echo "WT_OPUS_INTEROP_DIR=$WT_OPUS_INTEROP_DIR" >> "$GITHUB_ENV"
           fi
@@ -76,11 +76,11 @@ jobs:
           tar -C build/install -cf "$RUNNER_TEMP/ptt-server-runtime.tar" PTTdroidServer
 
       - name: Decode native Concentus fixture in Chromium
-        if: always() && (github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts')
+        if: always() && (github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability')
         run: NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-guest-opus.cjs --decode-native
 
       - name: Registered browser and PWA integration with real server
-        if: github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts'
+        if: github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability'
         run: NODE_PATH="$RUNNER_TEMP/admin-browser/node_modules" node scripts/test-web-client.cjs
 
       - name: Upload tested runtime for Docker packaging
@@ -148,7 +148,7 @@ jobs:
 
       # Release candidates stay separate; tested stable releases update latest.
       - name: Authenticate to GHCR
-        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts') && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability') && github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ secrets.GHCR_PAT }}
         run: |
@@ -160,7 +160,7 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u maicardi --password-stdin
 
       - name: Publish tested image by commit and stable tag
-        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts') && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability') && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           image=ghcr.io/maicardi/walkie-talkie-server
@@ -169,6 +169,11 @@ jobs:
           if [ "$GITHUB_REF" = "refs/heads/feature/v2.3.3-web-guest" ]; then
             docker tag "ptt-server:$GITHUB_SHA" "$image:v2.3.3-rc1"
             docker push "$image:v2.3.3-rc1"
+          elif [ "$GITHUB_REF" = "refs/heads/feature/v2.4.6-websocket-stability" ]; then
+            docker tag "ptt-server:$GITHUB_SHA" "$image:v2.4.6"
+            docker push "$image:v2.4.6"
+            docker tag "ptt-server:$GITHUB_SHA" "$image:latest"
+            docker push "$image:latest"
           elif [ "$GITHUB_REF" = "refs/heads/feature/v2.4.5-radio-alerts" ]; then
             docker tag "ptt-server:$GITHUB_SHA" "$image:v2.4.5"
             docker push "$image:v2.4.5"
@@ -220,5 +225,5 @@ jobs:
           fi
 
       - name: Log out of GHCR
-        if: always() && (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts')
+        if: always() && (github.ref == 'refs/heads/feature/multitenant' || github.ref == 'refs/heads/feature/v2.3.3-web-guest' || (github.ref == 'refs/heads/feature/v2.3.4-admin-ui' || github.ref == 'refs/heads/feature/v2.3.5-channel-management' || github.ref == 'refs/heads/feature/v2.3.6-opus-delivery') || github.ref == 'refs/heads/feature/v2.4.0-user-identity' || github.ref == 'refs/heads/feature/v2.4.1-admin-web' || github.ref == 'refs/heads/feature/v2.4.2-invitations' || github.ref == 'refs/heads/feature/v2.4.3-web-opus' || github.ref == 'refs/heads/feature/v2.4.4-user-administration' || github.ref == 'refs/heads/feature/v2.4.5-radio-alerts' || github.ref == 'refs/heads/feature/v2.4.6-websocket-stability')
         run: docker logout ghcr.io
