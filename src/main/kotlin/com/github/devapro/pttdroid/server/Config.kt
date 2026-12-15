@@ -41,6 +41,7 @@ data class ServerConfig(
     val deliveryMaxSeconds: Int = 300,
     val deliveryRetentionDays: Int = 7,
     val deliveryGroupGraceMinutes: Int = 15,
+    val pingTimeoutSeconds: Long = 45,
 ) {
     val channelRange: IntRange get() = 1..maxChannel
 
@@ -82,6 +83,7 @@ data class ServerConfig(
             tls = TlsConfig.fromEnv(env),
             maxAudioFrameBytes = env("PTT_MAX_AUDIO_FRAME_BYTES").toIntOr(8_192, 64..1_048_576),
             pingSeconds = env("PTT_PING_SECONDS").toIntOr(15, 1..3_600).toLong(),
+            pingTimeoutSeconds = env("PTT_PING_TIMEOUT_SECONDS").toIntOr(45, 1..3_600).toLong(),
             maxChannel = env("PTT_MAX_CHANNEL").toIntOr(99, 1..9_999),
             outboundQueueSize = env("PTT_OUTBOUND_QUEUE").toIntOr(64, 1..8_192),
             maxSessionsPerChannel = env("PTT_MAX_SESSIONS_PER_CHANNEL").toIntOr(32, 1..10_000),
