@@ -53,7 +53,7 @@ fun Application.pttModule(
         // Ktor 3 exposes these as millisecond Longs; the java.time.Duration properties the
         // 2.x code used are gone.
         pingPeriodMillis = config.pingSeconds.seconds.inWholeMilliseconds
-        timeoutMillis = config.pingSeconds.seconds.inWholeMilliseconds
+        timeoutMillis = config.pingTimeoutSeconds.seconds.inWholeMilliseconds
         masking = false
         // The old server used Long.MAX_VALUE, which let a single frame allocate without
         // bound. Cap it a little above the audio limit to leave room for control text.
