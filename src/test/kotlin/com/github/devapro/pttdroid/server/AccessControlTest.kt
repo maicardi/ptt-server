@@ -132,7 +132,8 @@ class AccessControlTest {
 
     @Test
     fun `a rejected client does not consume a slot`() = testApplication {
-        application { pttModule(testConfig(maxSessionsPerChannel = 1)) }
+        val registry = com.github.devapro.pttdroid.server.domain.ChannelRegistry()
+        application { pttModule(testConfig(maxSessionsPerChannel = 1), registry) }
         val client = pttClient()
 
         client.webSocket("/channel/1") {
@@ -141,7 +142,11 @@ class AccessControlTest {
                 assertEquals(ErrorCodes.CHANNEL_FULL, expect<ProtocolError>().code)
             }
         }
-        // The first session has left; the channel must be joinable again.
+        // Closing the client socket and the server finally block are asynchronous.
+        // Observe actual cleanup rather than racing the next admission against it.
+        kotlinx.coroutines.withTimeout(5_000) {
+            while ((registry.snapshot()[1] ?: 0) != 0) kotlinx.coroutines.delay(10)
+        }
         client.webSocket("/channel/1") {
             assertEquals(1, expect<Welcome>().peers)
         }
