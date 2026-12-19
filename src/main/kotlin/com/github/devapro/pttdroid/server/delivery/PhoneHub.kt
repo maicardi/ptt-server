@@ -11,9 +11,9 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal class PhoneHub {
     private val log=org.slf4j.LoggerFactory.getLogger("Phone")
-    private data class Call(val id:String,val caller:DirectLiveHub.Peer,val sender:RadioDevice,
+    private data class Call(val id:String,var caller:DirectLiveHub.Peer,val sender:RadioDevice,
         val targetAccount:String,val ringing:MutableSet<DirectLiveHub.Peer>,val created:Long,
-        var callee:DirectLiveHub.Peer?=null,var accepted:Long=0,var offered:Boolean=false,var answered:Boolean=false)
+        var callee:DirectLiveHub.Peer?=null,var accepted:Long=0,var offered:Boolean=false,var answered:Boolean=false,var callerLostAt:Long?=null,var calleeLostAt:Long?=null)
     private val calls=mutableMapOf<Pair<String,String>,Call>()
     private val lastInvite=mutableMapOf<String,Long>()
     private fun account(d:RadioDevice)=d.accountId ?: d.id
@@ -34,7 +34,8 @@ internal class PhoneHub {
         lastInvite.entries.removeAll { now-it.value>60_000 }
         calls.values.toList().forEach { c ->
             val timeout=if(c.callee==null)now-c.created>30_000 else if(!c.answered)now-c.accepted>45_000 else now-c.accepted>4*3600_000L
-            if(timeout)finish(c,"timeout")
+            if(c.callerLostAt?.let{now-it>15_000}==true || c.calleeLostAt?.let{now-it>15_000}==true)finish(c,"disconnected")
+            else if(timeout)finish(c,"timeout")
         }
     }
     fun invite(p:DirectLiveHub.Peer,id:String,sender:RadioDevice,devices:List<RadioDevice>,targets:List<DirectLiveHub.Peer>,now:Long){
@@ -91,6 +92,8 @@ internal class PhoneHub {
             }
             "phone_offer","phone_answer" -> {
                 if(callee==null || packet.sdp.length !in 1..12000 || !packet.sdp.startsWith("v=0"))return
+                val media=packet.sdp.lineSequence().filter{it.startsWith("m=")}.toList()
+                if(media.size!=1 || !media.single().startsWith("m=audio ")){finish(c,"media");return}
                 val dest=when {
                     packet.type=="phone_offer" && p===c.caller && !c.offered -> {c.offered=true;callee}
                     packet.type=="phone_answer" && p===callee && c.offered && !c.answered -> {c.answered=true;c.caller}
@@ -101,11 +104,27 @@ internal class PhoneHub {
             }
         }
     }
-    fun detach(p:DirectLiveHub.Peer){
+    fun detach(p:DirectLiveHub.Peer,now:Long=System.currentTimeMillis()){
         calls.values.toList().forEach { c->
-            if(p===c.caller || p===c.callee)finish(c,"disconnected")
-            else if(c.ringing.remove(p) && c.ringing.isEmpty() && c.callee==null)finish(c,"unavailable")
+            if(p===c.caller || p===c.callee){
+                if(!c.answered)finish(c,"disconnected")
+                else if(p===c.caller)c.callerLostAt=now else c.calleeLostAt=now
+            } else if(c.ringing.remove(p) && c.ringing.isEmpty() && c.callee==null)finish(c,"unavailable")
         }
+    }
+    /** A short signaling interruption must not stop an established WebRTC session. Resume
+     * only the same authenticated tenant/device/account, never a different ringing device. */
+    fun resume(p:DirectLiveHub.Peer,devices:List<RadioDevice>,now:Long){
+        reap(now)
+        if(!p.phone)return
+        val owner=devices.firstOrNull{it.id==p.device}?.let(::account) ?: return
+        val c=calls.values.firstOrNull{it.caller.tenant==p.tenant && it.answered &&
+            ((it.caller.device==p.device && it.callerLostAt!=null && account(it.sender)==owner) ||
+                (it.callee?.device==p.device && it.calleeLostAt!=null && it.targetAccount==owner))} ?: return
+        if(c.caller.device==p.device){c.caller=p;c.callerLostAt=null}
+        else {c.callee=p;c.calleeLostAt=null}
+        if(!send(p,DirectLivePacket("phone_resumed",c.id)))finish(c,"disconnected")
+        else log.info("PHONE SIGNAL RESUMED | id={}",c.id)
     }
     fun check(p:DirectLiveHub.Peer,devices:List<RadioDevice>,now:Long){
         reap(now)

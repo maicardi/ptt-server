@@ -78,6 +78,7 @@ internal class DirectLiveHub {
         if(peers[p.tenant to p.device]===p && p.phone)phones.signal(p,packet,devices,now)
     }
     @Synchronized fun phoneCheck(p:Peer,devices:List<RadioDevice>,now:Long){ phones.check(p,devices,now) }
+    @Synchronized fun phoneResume(p:Peer,devices:List<RadioDevice>,now:Long){if(peers[p.tenant to p.device]===p)phones.resume(p,devices,now)}
     /** Ephemeral control event, no delivery reservation, archive or voice floor. */
     @Synchronized fun alert(p:Peer,id:String,tone:Int,senderId:String,senderName:String,senderAccount:String,targets:Set<String>,now:Long):Int {
         if(!p.alerts || peers[p.tenant to p.device]!==p || tone !in 0..5) return -1
@@ -179,6 +180,7 @@ internal fun Route.directLiveSocket(config:ServerConfig,authority:TenantStore,st
         }
         try {
             peer.queue.trySend(DirectLivePacket("ready",codec=if(peer.opus) OPUS_CODEC else PCM_CODEC,alerts=peer.alerts,phone=peer.phone))
+            if(peer.phone)authority.deliveryAuthorized(token,tenant){_,devices->hub.phoneResume(peer,devices,System.currentTimeMillis())}
             for(frame in incoming) {
                 if(frame !is Frame.Text || frame.data.size>(if(peer.phone) 16384 else 4096)) break
                 val p=json.decodeFromString(DirectLivePacket.serializer(),frame.readText())
