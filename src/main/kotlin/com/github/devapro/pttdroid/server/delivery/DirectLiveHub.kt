@@ -22,6 +22,7 @@ import java.util.Base64
     val sequence:Int=0,val recipients:Int=0,val codec:String=PCM_CODEC,val recipientId:String?=null,val alerts:Boolean=false,val tone:Int=0,
 )
 internal class DirectLiveHub {
+    private val log=org.slf4j.LoggerFactory.getLogger("DirectLive")
     internal class Peer(val tenant:String,val device:String,val opus:Boolean,val alerts:Boolean,val alertsOnly:Boolean) {
         val queue=Channel<DirectLivePacket>(64)
         var receiving:String?=null
@@ -95,6 +96,7 @@ internal class DirectLiveHub {
             }
         }
         p.sending=Burst(message.id,targets,codec=codec,decoder=if(codec==OPUS_CODEC) DeliveryAudio.Decoder() else null)
+        log.info("DIRECT LIVE START | id={} | sender={} | targets={} | codec={}",message.id,p.device,targets.size,codec)
         return targets.size
     }
     @Synchronized fun preferred(p:Peer,slots:List<DeliverySlot>):Map<String,String> {
@@ -133,6 +135,7 @@ internal class DirectLiveHub {
     @Synchronized fun end(p:Peer) {
         val b=p.sending ?: return
         p.sending=null
+        log.info("DIRECT LIVE END | id={} | sender={} | packets={} | targets={}",b.id,p.device,b.frames,b.targets.size)
         for(t in b.targets) {
             if(t.receiving==b.id) {
                 t.receiving=null

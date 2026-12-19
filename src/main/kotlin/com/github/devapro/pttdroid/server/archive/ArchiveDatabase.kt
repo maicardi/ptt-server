@@ -16,6 +16,8 @@ import java.sql.Connection
     val sizeBytes: Long = 0, val status: String = "writing", val reason: String = "",
     val peers: List<ArchivePeer> = emptyList(),
     val kind:String="GROUP",val recipient:String?=null,
+    // Live wall-clock interval differs from canonical encoded audio duration.
+    val liveStartedAt:Long?=null,val liveEndedAt:Long?=null,
 )
 @Serializable internal data class ArchiveBrowser(val id: String, val name: String, val createdAt: Long, val lastAccess: Long)
 @Serializable internal data class ArchiveFacet(val id: String, val name: String)

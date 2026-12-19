@@ -110,7 +110,10 @@ fun Application.pttModule(
                         if(kind==com.github.devapro.pttdroid.server.delivery.DestinationKind.DIRECT && !service.directEnabled) continue
                         val item=delivery.nextArchive(kind,now) ?: continue
                         if(service.importCanonical(item.record,item.pcm)) { delivery.archiveImported(item.record.id);worked=true }
-                        else delivery.archiveRetry(item.record.id,now+30_000)
+                        else {
+                             log.warn("ARCHIVE IMPORT RETRY | id={} | kind={}",item.record.id,item.record.kind)
+                             delivery.archiveRetry(item.record.id,now+30_000)
+                         }
                     }
                 } catch(e:CancellationException) { throw e }
                 catch(e:Exception) { log.error("Archive import failed",e) }

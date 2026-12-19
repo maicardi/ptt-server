@@ -43,13 +43,14 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
         if (floorHolderId == null) return
         capture?.finish(reason)
         capture = null
+        val finishedDeliveryId=deliveryId
         deliveryId=null
         deliveryStartedAtMs=null
         val elapsed = (System.nanoTime() - burstStart).coerceAtLeast(0L) / 1e9
         val audioSeconds = burstPcmBytes / 32000.0
         val kbps = if (audioSeconds > 0) burstBytes * 8 / audioSeconds / 1000 else 0.0
-        log.info("TX END | CH {} | {} | {} | stream={} | duration_s={} | audio_s={} | packets={} | bytes={} | kbps={} | reason={}",
-            id, burstName, codecLabel(), streamId, String.format(Locale.ROOT,"%.3f",elapsed), String.format(Locale.ROOT,"%.3f",audioSeconds), burstFrames, burstBytes, String.format(Locale.ROOT,"%.2f",kbps), reason)
+        log.info("TX END | CH {} | {} | {} | stream={} | duration_s={} | audio_s={} | packets={} | bytes={} | kbps={} | reason={} | delivery={}",
+            id, burstName, codecLabel(), streamId, String.format(Locale.ROOT,"%.3f",elapsed), String.format(Locale.ROOT,"%.3f",audioSeconds), burstFrames, burstBytes, String.format(Locale.ROOT,"%.2f",kbps), reason,finishedDeliveryId)
     }
 
     suspend fun join(session: PttSession): Int = mutex.withLock {
@@ -109,7 +110,7 @@ class PttChannel(val id: Int, private val captureFactory: ((PttSession, String, 
                 requester.archiveStartedAt=deliveryStartedAtMs
                 try { capture = captureFactory?.invoke(requester, floorEncoding, sessions.values.toList()) }
                 finally { requester.archiveDeliveryId=null;requester.archiveStartedAt=null }
-                log.info("TX START | CH {} | {} | {} | stream={} | legacy_peers={}", id, burstName, codecLabel(), streamId, sessions.values.count { it.protocolVersion != 2 })
+                log.info("TX START | CH {} | {} | {} | stream={} | legacy_peers={} | delivery={}", id, burstName, codecLabel(), streamId, sessions.values.count { it.protocolVersion != 2 },deliveryId)
                 broadcastFloorLocked()
                 FloorRequestResult.GRANTED
             }

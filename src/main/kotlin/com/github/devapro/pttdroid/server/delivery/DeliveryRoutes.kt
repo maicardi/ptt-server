@@ -22,15 +22,21 @@ import java.util.UUID
     val dndState:String?=null,val dndSinceMs:Long?=null,val directUnheardCount:Int?=null, val recipientId:String?=null)
 @Serializable private data class DeliveryCapabilities(val version: Int = 1, val direct: Boolean = true, val group: Boolean = true, val maxSeconds: Int, val retentionDays: Int, val liveDirect:Boolean = true, val opus:Boolean = true)
 @Serializable private data class UploadAck(val id: String, val sha256: String)
+private val deliveryLog=org.slf4j.LoggerFactory.getLogger("Delivery")
+private fun ApplicationCall.logDeliveryFailure(status: HttpStatusCode) {
+    // Never log headers, bodies, invitation codes or credentials.
+    val id=parameters["messageId"]?.takeIf { runCatching { UUID.fromString(it).toString()==it }.getOrDefault(false) } ?: return
+    deliveryLog.warn("DELIVERY REQUEST FAILED | id={} | status={}",id,status.value)
+}
 private class BodyTooLarge : IllegalArgumentException()
 
 private suspend fun ApplicationCall.deliveryChecked(block: suspend () -> Unit) {
     response.header("Cache-Control", "no-store")
     try { block() }
-    catch (_: TenantDenied) { respond(HttpStatusCode.Forbidden) }
-    catch (_: BodyTooLarge) { respond(HttpStatusCode.PayloadTooLarge) }
-    catch (_: TimeoutCancellationException) { respond(HttpStatusCode.RequestTimeout) }
-    catch (_: IllegalArgumentException) { respond(HttpStatusCode.BadRequest) }
+    catch (_: TenantDenied) { logDeliveryFailure(HttpStatusCode.Forbidden); respond(HttpStatusCode.Forbidden) }
+    catch (_: BodyTooLarge) { logDeliveryFailure(HttpStatusCode.PayloadTooLarge); respond(HttpStatusCode.PayloadTooLarge) }
+    catch (_: TimeoutCancellationException) { logDeliveryFailure(HttpStatusCode.RequestTimeout); respond(HttpStatusCode.RequestTimeout) }
+    catch (_: IllegalArgumentException) { logDeliveryFailure(HttpStatusCode.BadRequest); respond(HttpStatusCode.BadRequest) }
 }
 
 private suspend fun ApplicationCall.boundedAudio(max: Int, codec: String): ByteArray = withTimeout(30_000) {
@@ -130,7 +136,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             val expected=call.request.headers["X-PTT-SHA256"].orEmpty()
             require(expected.matches(Regex("[0-9a-f]{64}")))
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
-            if (!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            if (!permits.tryAcquire()) { call.logDeliveryFailure(HttpStatusCode.ServiceUnavailable); call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
                 val pcm=call.boundedAudio(store.limits(config).deliveryMaxSeconds*32000,codec)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -147,6 +153,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         else store.accept(message,pcm,slots,now,authority.deliveryArchiveLocked(message),codec)
                     }
                 }
+                deliveryLog.info("DELIVERY UPLOAD | kind=DIRECT | id={} | result={} | bytes={}",id,result,pcm.size)
                 when(result) {
                     AcceptResult.ACCEPTED, AcceptResult.ALREADY_ACCEPTED -> call.respond(UploadAck(id,hash))
                     AcceptResult.CONFLICT -> call.respond(HttpStatusCode.Conflict)
@@ -165,7 +172,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
             val expected=call.request.headers["X-PTT-SHA256"].orEmpty()
             require(expected.matches(Regex("[0-9a-f]{64}")))
             authority.deliveryAuthorized(call.token(),call.tenant()) { _,_ -> Unit }
-            if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            if(!permits.tryAcquire()) { call.logDeliveryFailure(HttpStatusCode.ServiceUnavailable); call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
                 val pcm=call.boundedAudio(store.limits(config).deliveryMaxSeconds*32000,codec)
                 val hash=MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -189,6 +196,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
                         }
                     }
                 }
+                deliveryLog.info("DELIVERY UPLOAD | kind=GROUP | id={} | result={} | bytes={}",id,result,pcm.size)
                 when(result) {
                     AcceptResult.ACCEPTED, AcceptResult.ALREADY_ACCEPTED -> call.respond(UploadAck(id,hash))
                     AcceptResult.CONFLICT -> call.respond(HttpStatusCode.Conflict)
@@ -208,7 +216,7 @@ internal fun Route.deliveryRoutes(config: ServerConfig, authority: TenantStore, 
         } }
         get("/messages/{messageId}/{slot}/audio") { call.deliveryChecked {
             val id=call.messageId(); val slot=call.slot()
-            if(!permits.tryAcquire()) { call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
+            if(!permits.tryAcquire()) { call.logDeliveryFailure(HttpStatusCode.ServiceUnavailable); call.respond(HttpStatusCode.ServiceUnavailable); return@deliveryChecked }
             try {
                 val pcm=withContext(Dispatchers.IO) {
                     authority.deliveryAuthorized(call.token(),call.tenant()) { actor,_ ->

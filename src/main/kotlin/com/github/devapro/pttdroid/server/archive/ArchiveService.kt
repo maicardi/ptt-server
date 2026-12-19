@@ -189,7 +189,9 @@ internal class ArchiveService(private val config: ServerConfig,val policy:com.gi
             moved=true
             counter.addAndGet(bytes-oldBytes-extra)
             db.save(record.copy(endedAt=record.startedAt+duration,durationMs=duration,sizeBytes=bytes,
-                status="complete",reason="canonical_delivery",peers=old?.peers ?: record.peers))
+                status="complete",reason="canonical_delivery",peers=old?.peers ?: record.peers,
+                liveStartedAt=old?.liveStartedAt ?: old?.startedAt,liveEndedAt=old?.liveEndedAt ?: old?.endedAt))
+            log.info("ARCHIVE CANONICAL | id={} | kind={} | duration_ms={} | bytes={}",record.id,record.kind,duration,bytes)
             return true
         } catch(e:Exception) {
             failures.incrementAndGet();log.error("Canonical archive import failed: {}",record.id,e);return false

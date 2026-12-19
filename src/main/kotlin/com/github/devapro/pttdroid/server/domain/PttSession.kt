@@ -32,15 +32,16 @@ class PttSession(
     internal var reliableGroup: Boolean = false
     internal var archiveDeliveryId:String?=null
     internal var archiveStartedAt:Long?=null
+    private val droppedFrames = AtomicLong(0)
     private val outbound = Channel<Frame>(
         capacity = queueCapacity,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        onUndeliveredElement = { if (it is Frame.Binary) droppedFrames.incrementAndGet() },
     )
 
     /** Frames for this client's writer coroutine to drain. */
     val outgoing: ReceiveChannel<Frame> get() = outbound
 
-    private val droppedFrames = AtomicLong(0)
     private val lastErrorAtMs = AtomicLong(0)
 
     /** Audio frames dropped because this client could not keep up. */
