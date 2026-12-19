@@ -91,7 +91,7 @@ internal class PhoneHub {
                 }
             }
             "phone_offer","phone_answer" -> {
-                if(callee==null || packet.sdp.length !in 1..12000 || !packet.sdp.startsWith("v=0"))return
+                if(callee==null || (p!==c.caller && p!==callee) || packet.sdp.length !in 1..12000 || !packet.sdp.startsWith("v=0"))return
                 val media=packet.sdp.lineSequence().filter{it.startsWith("m=")}.toList()
                 if(media.size!=1 || !media.single().startsWith("m=audio ")){finish(c,"media");return}
                 val dest=when {
